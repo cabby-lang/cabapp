@@ -17,7 +17,7 @@ use shell
 use files
 use directories
 use strings
-use local look
+use look
 use local catalog
 use local system
 use local jobs
