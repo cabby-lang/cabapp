@@ -52,6 +52,13 @@ object store : gui.window {
 	str Manager
 	str SystemName = "System"
 	bool Flatpak
+	str SystemProblem        // why the system's apps aren't listed ("": they are)
+	str FlatpakProblem       // why Flatpak's aren't
+	// an app's screenshots: fetched as its page opens
+	shot_getter Getter
+	bool Getting
+	int ShotsFor = -1
+	list images.picture Shots
 	bool Loading = true
 	bool Checking
 	bool Checked
@@ -106,6 +113,7 @@ object store : gui.window {
 		Checker.Updates = true
 		Checker.on_done checked
 		Runner.on_done ran
+		Getter.on_done got_shots
 		Loader.start
 		every time.milliseconds(250), tick
 	}
@@ -122,10 +130,15 @@ object store : gui.window {
 		Manager = Loader.Manager.copy
 		SystemName = Loader.SystemName.copy
 		Flatpak = Loader.Flatpak
+		SystemProblem = Loader.SystemProblem.copy
+		FlatpakProblem = Loader.FlatpakProblem.copy
 		Loading = false
 		mark_installed
 		if Tells {
 			println "loaded", Apps.length, "apps;", count_installed, "installed;", SystemName, Manager
+			if SystemProblem.length > 0 || FlatpakProblem.length > 0 {
+				println "unlisted:", SystemProblem.length > 0 ? SystemProblem : "-", FlatpakProblem.length > 0 ? FlatpakProblem : "-"
+			}
 		}
 		check_updates
 		C.redraw
@@ -355,7 +368,7 @@ object store : gui.window {
 		list str Names = {"Everywhere", SystemName.copy, "Flatpak", "Cabby suite"}
 		double Ry = Fy + 22.0
 		for i in Keys.length {
-			if Keys[i] == FROM_FLATPAK && !Flatpak {
+			if Keys[i] == FROM_FLATPAK && !Flatpak && system.fix_command("no flatpak").length == 0 {
 				continue
 			}
 			bool On = From == Keys[i]
@@ -456,13 +469,18 @@ object store : gui.window {
 			}
 		}
 		double Ty = Y
+		// (a source that lists nothing: why, and a button that puts it right)
+		if fix_cards_wanted {
+			Ty = draw_fix_cards X, Ty, W
+		}
 		int Cols = W > 900.0 ? 4 : (W > 620.0 ? 3 : 2)
 		if Suite.length > 0 {
+			double HeadY = Ty
 			Ty = heading X, Ty, "The Cabby suite", "Made for this desktop, in one look. Installed ones open; the rest install in a click."
 			str All = "See all " + Suite.length.text
 			C.set_color over("group", -1) ? TEXT.copy : ACCENT.copy
-			C.write X + W - C.text_width(All), Y + 4.0, All
-			zone_add X + W - C.text_width(All) - 8.0, Y, C.text_width(All) + 16.0, 24.0, "group", -1
+			C.write X + W - C.text_width(All), HeadY + 4.0, All
+			zone_add X + W - C.text_width(All) - 8.0, HeadY, C.text_width(All) + 16.0, 24.0, "group", -1
 			list int Row
 			for i in Suite.length {
 				if i < Cols {
@@ -503,6 +521,54 @@ object store : gui.window {
 		return Ty
 	}
 
+	// ---- a source that lists nothing: why, and what puts it right
+
+	bool fix_cards_wanted {
+		bool Sys = SystemProblem.length > 0 && (From == "all" || From == FROM_SYSTEM)
+		bool Flat = FlatpakProblem.length > 0 && (From == "all" || From == FROM_FLATPAK)
+		return Sys || Flat
+	}
+
+	double draw_fix_cards double X, double Y, double W {
+		double Ty = Y
+		if SystemProblem.length > 0 && (From == "all" || From == FROM_SYSTEM) {
+			str Says = SystemProblem == "no appstream" ? SystemName + "'s apps aren't listed: the list of them comes with AppStream (the appstream package), which isn't installed." : SystemName + "'s apps aren't listed yet: AppStream is installed, but its lists are empty."
+			Ty = fix_card X, Ty, W, SystemName + "'s apps", Says, SystemProblem == "no appstream" ? "Install AppStream" : "Fetch the lists", "fix system"
+		}
+		if FlatpakProblem.length > 0 && (From == "all" || From == FROM_FLATPAK) {
+			str Says = FlatpakProblem == "no flatpak" ? "Flatpak isn't installed. Its apps (Flathub's) are the newest, each in a box of its own." : (FlatpakProblem == "no remote" ? "Flatpak has nowhere to get apps from yet: Flathub, where most are, isn't added." : "Flatpak's lists are empty: they're fetched again.")
+			str Button = FlatpakProblem == "no flatpak" ? "Install Flatpak" : (FlatpakProblem == "no remote" ? "Add Flathub" : "Fetch the lists")
+			Ty = fix_card X, Ty, W, "Flatpak's apps", Says, Button, "fix flatpak"
+		}
+		return Ty
+	}
+
+	double fix_card double X, double Y, double W, const str &Title, const str &Says, const str &Button, const str &What {
+		look.card_edged C, X, Y, W, 92.0, BORDER
+		C.set_font "Sans Bold 14"
+		C.set_color TEXT
+		C.write X + 18.0, Y + 16.0, Title
+		C.set_font "Sans 12"
+		C.set_color SUBTEXT
+		C.write X + 18.0, Y + 40.0, look.fitted(C, Says, W - 220.0)
+		C.set_font "Sans 13"
+		double Bw = C.text_width(Button) + 32.0
+		bool Lit = over What, 0
+		look.button C, X + W - 18.0 - Bw, Y + 30.0, Bw, Button, Lit ? TEXT.copy : ACCENT.copy, Lit ? CARD.copy : ON_ACCENT.copy
+		zone_add X + W - 18.0 - Bw, Y + 30.0, Bw, 32.0, What, 0
+		return Y + 108.0
+	}
+
+	void fix const str &Problem, const str &Words {
+		str Cmd = system.fix_command Problem
+		if Cmd.length == 0 {
+			say_note "CabApp can't do that here: " + Words, true
+			return
+		}
+		bool Asks = Cmd.contains "sudo -S"
+		queue job{.Title = Words.copy, .Command = Cmd, .Asks = Asks, .Kind = "setup", .Source = "", .Package = ""}
+	}
+
 	// a group's apps, or what the words found
 	double draw_list double X, double Y, double W {
 		list int Found = results
@@ -531,6 +597,9 @@ object store : gui.window {
 			}
 		}
 		if Found.length == 0 {
+			if Search.length == 0 && fix_cards_wanted {
+				return draw_fix_cards X, Ty, W
+			}
 			C.set_color SUBTEXT
 			C.write X, Ty, Search.length > 0 ? "Nothing's called that, or does that." : "There's nothing here from where's chosen."
 			return Ty + 30.0
@@ -745,6 +814,30 @@ object store : gui.window {
 			Ry += 52.0
 		}
 		Ty = Ry + 24.0
+		// its screenshots, side by side as they fit (the first as big as it can be)
+		if Getting && ShotsFor == Shown {
+			C.set_color FAINT
+			C.write X, Ty, "Fetching its screenshots…"
+			Ty += 30.0
+		} else if ShotsFor == Shown && Shots.length > 0 {
+			double Sh = W * 0.5 > 380.0 ? 380.0 : W * 0.5
+			double Sx = X
+			for k in Shots.length {
+				double Sw = Sh * (double)Shots[k].width / (double)Shots[k].height
+				if k > 0 && Sx + Sw > X + W {
+					break
+				}
+				if Sw > W {
+					Sw = W
+				}
+				double ThisH = Sw * (double)Shots[k].height / (double)Shots[k].width
+				C.set_color BORDER
+				C.fill_round_rectangle Sx - 1.0, Ty - 1.0, Sw + 2.0, ThisH + 2.0, look.control_radius
+				C.picture_scaled Sx, Ty, Sw, ThisH, Shots[k]
+				Sx += Sw + 12.0
+			}
+			Ty += Sh + 24.0
+		}
 		if A.Description.length > 0 {
 			C.set_color TEXT
 			for Line in wrapped A.Description, W {
@@ -1026,11 +1119,23 @@ object store : gui.window {
 		if J.Kind == "refresh" {
 			return "The lists are up to date"
 		}
+		if J.Kind == "setup" {
+			return "Done: " + J.Title.lower
+		}
 		return J.Title.replace "Updating", "Updated"
 	}
 
 	// what's installed, read again (or, when nothing was run, as it would be)
 	void after_job const job &J {
+		if J.Kind == "setup" {
+			// (a source set up: what there is, read again)
+			if !Dry && !Loading {
+				Loading = true
+				Loader.Catalogue = true
+				Loader.start
+			}
+			return
+		}
 		str Key = J.Source + " " + J.Package
 		if Dry {
 			if J.Kind == "install" {
@@ -1180,6 +1285,12 @@ object store : gui.window {
 			Page = "installed"
 			Scroll = 0.0
 			tell_page
+		} else if What == "fix system" {
+			str P = SystemProblem.copy
+			fix P, P == "no appstream" ? "Installing AppStream" : "Fetching " + SystemName + "'s lists"
+		} else if What == "fix flatpak" {
+			str P = FlatpakProblem.copy
+			fix P, P == "no flatpak" ? "Installing Flatpak" : (P == "no remote" ? "Adding Flathub" : "Fetching Flatpak's lists")
 		} else if What == "from" {
 			list str Keys = {"all", FROM_SYSTEM.copy, FROM_FLATPAK.copy, FROM_SUITE.copy}
 			From = Keys[N].copy
@@ -1228,7 +1339,49 @@ object store : gui.window {
 		Shown = I
 		Page = "app"
 		Scroll = 0.0
+		get_shots I
 		tell_page
+	}
+
+	// ---- screenshots: an app's (its first three), found and fetched on a
+	// thread as its page opens, kept in the cache
+
+	void get_shots int I {
+		if Getting || ShotsFor == I {
+			return
+		}
+		Shots.clear
+		ShotsFor = I
+		Getting = true
+		Getter.For = Apps[I].copy
+		str Cache = (shell.has("XDG_CACHE_HOME") ? shell.get("XDG_CACHE_HOME") : directories.home + "/.cache") + "/cabapp/screenshots"
+		shell.run "mkdir -p " + system.quoted(Cache)
+		Getter.Cache = Cache
+		Getter.start
+	}
+
+	void got_shots {
+		Getter.wait
+		Getting = false
+		if Page != "app" || Shown != ShotsFor {
+			// (another app's page meanwhile: its own)
+			ShotsFor = -1
+			if Page == "app" && Shown >= 0 {
+				get_shots Shown
+			}
+			return
+		}
+		Shots.clear
+		for P in Getter.Paths {
+			images.picture Pic = images.load_fitted P, 1200, 800
+			if Pic.width > 0 {
+				Shots.add Pic
+			}
+		}
+		if Tells {
+			println "screenshots", Shots.length
+		}
+		C.redraw
 	}
 
 	void go_home {

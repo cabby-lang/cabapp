@@ -75,6 +75,58 @@ str system.from const str &Name, const str &Command {
 	return shell.run Command + " 2>/dev/null"
 }
 
+// ---- screenshots: where an app's are (its first, the default), from
+// the lists the system has: AppStream's (appstreamcli), or Flatpak's own
+// (its remotes' appstream.xml)
+
+list str system.screenshots const app &A {
+	list str Out
+	if shell.has "CABAPP_SHOTS" {
+		Out.add shell.get("CABAPP_SHOTS")
+		return Out
+	}
+	list str Ids = {A.Id.copy}
+	if !A.Id.ends_with(".desktop") {
+		Ids.add A.Id + ".desktop"
+	}
+	if system.has_command "appstreamcli" {
+		for Id in Ids {
+			for Line in shell.run("appstreamcli get " + system.quoted(Id) + " --details --no-color 2>/dev/null").split "\n" {
+				str T = Line.trim
+				if T.starts_with("https://") || T.starts_with("http://") {
+					if (T.ends_with(".png") || T.ends_with(".jpg") || T.ends_with(".jpeg") || T.ends_with(".webp")) && !Out.contains(T) {
+						Out.add T.copy
+					}
+				}
+			}
+			if Out.length > 0 {
+				return Out
+			}
+		}
+	}
+	if A.Source == FROM_FLATPAK {
+		// (Flatpak's own lists: each remote's appstream.xml, the first
+		// source-sized images in the app's component)
+		str Home = shell.get "HOME"
+		str Find = "ls " + system.quoted(Home) + "/.local/share/flatpak/appstream/*/*/active/appstream.xml* /var/lib/flatpak/appstream/*/*/active/appstream.xml* 2>/dev/null"
+		for F in shell.run(Find).split "\n" {
+			if F.trim.length == 0 {
+				continue
+			}
+			str Awk = "zcat -f " + system.quoted(F.trim) + " | awk -v a=" + system.quoted("<id>" + A.Id + "</id>") + " -v b=" + system.quoted("<id>" + A.Id + ".desktop</id>") + " '/<component/ {on=0} index($0, a) || index($0, b) {on=1} on && /<image/ && /type=\"source\"/ { if (match($0, />[^<]+</)) { print substr($0, RSTART + 1, RLENGTH - 2); n++; if (n >= 3) exit } }'"
+			for Line in shell.run(Awk + " 2>/dev/null").split "\n" {
+				if Line.trim.starts_with("http") && !Out.contains(Line.trim) {
+					Out.add Line.trim
+				}
+			}
+			if Out.length > 0 {
+				return Out
+			}
+		}
+	}
+	return Out
+}
+
 // ---- the catalogue: the system's (AppStream), Flatpak's, the suite
 
 list app system.system_apps {
@@ -315,6 +367,69 @@ str system.update_command const str &Source, const str &Package {
 		return SUDO + "pacman -Syu --noconfirm"
 	}
 	return "brew upgrade" + (Package.length > 0 ? " " + system.quoted(Package) : "")
+}
+
+// ---- when a source lists nothing: why, and what puts it right
+
+// why the system's apps aren't listed: "no appstream" (appstreamcli isn't
+// installed: Debian's comes with the appstream package, Arch's with
+// archlinux-appstream-data), "no data" (it is, with nothing in its lists
+// yet), or "" (it's listed)
+str system.system_problem long Listed {
+	if Listed > 0 {
+		return ""
+	}
+	if shell.has "CABAPP_APPSTREAM" {
+		return "no appstream"   // (a test's: its list empty)
+	}
+	if !system.has_command "appstreamcli" {
+		return "no appstream"
+	}
+	return "no data"
+}
+
+// why Flatpak's apps aren't: "no flatpak", "no remote" (Flathub's not
+// added), or ""
+str system.flatpak_problem long Listed {
+	if Listed > 0 {
+		return ""
+	}
+	if shell.has "CABAPP_FLATPAK" {
+		return "no remote"   // (a test's: its list empty)
+	}
+	if !system.has_command "flatpak" {
+		return "no flatpak"
+	}
+	if shell.run("flatpak remotes --columns=name 2>/dev/null").trim.length == 0 {
+		return "no remote"
+	}
+	return "no data"
+}
+
+// the command that puts a problem right ("" if CabApp can't)
+str system.fix_command const str &Problem {
+	str M = system.manager
+	if Problem == "no appstream" || Problem == "no data" {
+		if M == "apt" {
+			// (appstream adds Debian's app lists to apt's: apt-get update fetches them)
+			return SUDO + "sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y appstream && apt-get update -q' && appstreamcli refresh-cache --force >/dev/null 2>&1; true"
+		} else if M == "pacman" {
+			return SUDO + "pacman -S --needed --noconfirm appstream archlinux-appstream-data"
+		}
+		return ""
+	}
+	if Problem == "no flatpak" {
+		if M == "apt" {
+			return SUDO + "sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y flatpak'"
+		} else if M == "pacman" {
+			return SUDO + "pacman -S --needed --noconfirm flatpak"
+		}
+		return ""
+	}
+	if Problem == "no remote" {
+		return "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo && flatpak update --user --appstream -y --noninteractive"
+	}
+	return ""
 }
 
 // "Check now": the system's lists brought up to date (apt's asks for the
