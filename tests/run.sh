@@ -22,7 +22,7 @@ shot() { [ -n "$SHOTS" ] && echo "shot $SHOTS/$1.png;" || true; }
 
 export CABBY_LOOK="$HERE/look" CABAPP_MANAGER=apt CABAPP_TELL=1 CABAPP_DRY=1 CABAPP_DRY_PASSWORD=sesame
 export CABAPP_APPSTREAM="$HERE/appstream.txt" CABAPP_FLATPAK="$HERE/flatpak.txt"
-export CABAPP_INSTALLED="$HERE/installed.txt" CABAPP_UPDATES="$HERE/updates.txt"
+export CABAPP_INSTALLED="$HERE/installed.txt" CABAPP_UPDATES="$HERE/updates.txt" CABAPP_SHOTS="$HERE/screenshot.png"
 export HOME="$WORK/home" XDG_CACHE_HOME="$WORK/cache" XDG_DATA_HOME="$WORK/data"
 mkdir -p "$HOME"
 
@@ -43,6 +43,7 @@ has() { grep -qF -- "$1" "$WORK/out" || fail "$2"; }
 has "loaded 18 apps; 2 installed;" "the catalogue: 3 of the system's apps (not the library), 2 Flatpaks, 13 of the suite; 2 installed"
 has "updates 3" "the updates read"
 has "page app GNU Image Manipulation Program" "looked for (gimp) and opened, with Enter"
+has "screenshots 1" "its screenshot, fetched and shown"
 has "done: Installing GNU Image Manipulation Program failed" "a wrong password: not done"
 grep -c "running: Installing GNU Image Manipulation Program" "$WORK/out" | grep -q 3 || fail "asked again, and installed: from the system, then from Flatpak"
 has "would run: LC_ALL=C sudo -S -k -p '' DEBIAN_FRONTEND=noninteractive apt-get install -y 'gimp'" "installed from the system's packages, the password on sudo's input"
@@ -54,4 +55,14 @@ has "would run: LC_ALL=C sudo -S -k -p '' DEBIAN_FRONTEND=noninteractive apt-get
 has "git clone -q --depth 1 https://github.com/cabby-lang/cabweb" "Cabweb, from the suite: built from its source"
 has "install && mkdir -p" "Cabweb: installed (make install), and what it was built from kept"
 echo "ok   its window: found, installed (system, a wrong password then the right one; Flatpak), updated, removed, the suite's built"
+# a system with nothing listed (no AppStream) and Flatpak with no remote:
+# why, on the home page, and the buttons that put them right
+: >"$WORK/empty"
+CABAPP_APPSTREAM="$WORK/empty" CABAPP_FLATPAK="$WORK/empty" \
+	CABBY_GUI_SCRIPT="pause 1000; $(shot unlisted) press 1 1060 112; pause 300; text sesame; press-key Return; pause 600; press 1 1080 220; pause 600; close" \
+	timeout 90 "$EXE" >"$WORK/out" 2>&1 || fail "it ran, with nothing listed (exit $?)"
+has "unlisted: no appstream no remote" "nothing listed: why (no AppStream, and Flatpak with nowhere to get apps from)"
+has "would run: LC_ALL=C sudo -S -k -p '' sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y appstream && apt-get update -q'" "Install AppStream: installed, and apt's lists fetched with its"
+has "would run: flatpak remote-add --user --if-not-exists flathub" "Add Flathub: for you alone"
+echo "ok   nothing listed: why, and Install AppStream, Add Flathub"
 echo "all passed"

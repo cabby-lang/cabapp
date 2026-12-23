@@ -12,7 +12,7 @@ cabapp --installed  # what's installed, and what's new
 
 **Discover** is the home page. Its first row is the Cabby suite, the programs made for this desktop in one look ("See all" lists them). Under that are the groups (Music and sound, Video, Graphics and photos, Office, Games, Internet, Learning and science, Development, Utilities), each a card with how many apps are in it, and then the well-known apps. Typing anywhere looks for apps: by name, or by what they do.
 
-Each app is a card with its icon, what it does, where it comes from, and a button: **Install**, **Open** if it's installed, or **Update** if there's a newer one. Its own page says more, and under **Install it from** it lists everywhere it can come from: the system's packages, a Flatpak, or the suite. Each one is the same program; they differ in how new it is and how it updates. An installed one can be removed there.
+Each app is a card with its icon, what it does, where it comes from, and a button: **Install**, **Open** if it's installed, or **Update** if there's a newer one. Its own page says more, with its screenshots (from the system's AppStream lists, or Flatpak's own, fetched as it opens and kept in `~/.cache/cabapp/screenshots`), and under **Install it from** it lists everywhere it can come from: the system's packages, a Flatpak, or the suite. Each one is the same program; they differ in how new it is and how it updates. An installed one can be removed there.
 
 **Installed** lists what's new first, each app with its own Update button, and **Update all** updates everything together. The system's own packages (libraries, security updates) are counted in one line rather than listed one by one. Under that is every installed app, with Open and Remove. Only apps are listed; the system's other packages stay out of the way. **Check now** (or Ctrl+R) asks the system for its newest lists. On Debian that asks for your password, because it's `apt-get update`.
 
@@ -26,6 +26,8 @@ Keys: type to search · Enter opens the first app found · Escape goes back · P
 
 - **The system's packages:** AppStream's list (through `appstreamcli`), the same one GNOME Software and KDE's Discover show. On Debian that's the `appstream` package; on Arch, `appstream` and `archlinux-appstream-data`. Installing uses apt or pacman. Arch updates everything together (`pacman -Syu`), because updating one package alone can break the rest.
 - **Flatpak**, if it's installed: its remotes' apps (Flathub's), installed for you (`flatpak install --user`).
+
+When a place lists nothing, the home page (and its place under **From**) says why, with a button that puts it right: **Install AppStream** (and apt's lists fetched again, which brings Debian's app lists), **Install Flatpak**, or **Add Flathub** (for you alone).
 - **The Cabby suite:** Cabweb, CabMail, CabRead, CabLife, CabRider, Cabemu, Cabview, Cabsettings, cabbar, Cabgreet, Cabpatch, cabmux and Kiln. Each is built from its source on GitHub (`~/.cache/cabapp/src`) with Cabby, then installed with `make install`. CabApp remembers the commit each was built from, so it can tell when GitHub has a newer one, and updating builds that.
 
 On a Mac, Homebrew installs, updates and removes. There's no AppStream there, so for now only the suite is listed.
@@ -42,7 +44,7 @@ It needs Cabby 1.113.0 or newer.
 
 ## Tests
 
-`tests/run.sh` runs the window by a script, with no screen, on a catalogue of its own (`tests/appstream.txt`, `flatpak.txt`, `installed.txt`, `updates.txt`) and with nothing installed for real: `$CABAPP_DRY` makes it say what it would run instead. It looks an app up and opens it, then installs it from the system's packages (a wrong password first, then the right one) and from Flatpak. After that it updates everything, removes an app, and builds one of the suite. Each command it would have run is checked.
+`tests/run.sh` runs the window by a script, with no screen, on a catalogue of its own (`tests/appstream.txt`, `flatpak.txt`, `installed.txt`, `updates.txt`) and with nothing installed for real: `$CABAPP_DRY` makes it say what it would run instead. It looks an app up and opens it (its screenshot shown), then installs it from the system's packages (a wrong password first, then the right one) and from Flatpak. After that it updates everything, removes an app, and builds one of the suite. Each command it would have run is checked. Then, with nothing listed, it checks it says why, and what Install AppStream and Add Flathub would run.
 
 ## Still to come
 

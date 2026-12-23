@@ -8,6 +8,9 @@ use shell
 use strings
 use local catalog
 use local system
+use networks
+use files
+use hashes
 
 // Reads what there is: the system's apps, Flatpak's, the suite; what's
 // installed; and, if Updates, what's new (which can take a few seconds:
@@ -21,6 +24,8 @@ object loader : threads.worker {
 	str Manager
 	str SystemName
 	bool Flatpak
+	str SystemProblem        // why the system's apps aren't listed ("": they are)
+	str FlatpakProblem       // why Flatpak's aren't
 
 	void work {
 		Manager = system.manager
@@ -29,7 +34,10 @@ object loader : threads.worker {
 		if Catalogue {
 			Apps = system.system_apps
 			tell "system " + Apps.length.text
-			for A in system.flatpak_apps {
+			SystemProblem = system.system_problem Apps.length
+			list app Flat = system.flatpak_apps
+			FlatpakProblem = system.flatpak_problem Flat.length
+			for A in Flat {
 				Apps.add A.copy
 			}
 			for A in catalog.suite {
@@ -39,6 +47,42 @@ object loader : threads.worker {
 		Have = system.installed
 		if Updates {
 			New = system.updates
+		}
+	}
+}
+
+// Finds an app's screenshots, and fetches the first few into the cache:
+// Paths, each one's file there
+object shot_getter : threads.worker {
+	app For
+	str Cache
+	list str Paths
+
+	void work {
+		Paths.clear
+		list str Urls = system.screenshots For
+		for i in Urls.length {
+			if i >= 3 || stopping {
+				return
+			}
+			str Url = Urls[i].copy
+			if !Url.starts_with "http" {
+				// (a file: the tests')
+				Paths.add Url.copy
+				continue
+			}
+			str Path = Cache + "/" + hashes.sha256(Url)[0 to 23] + (Url.ends_with(".jpg") || Url.ends_with(".jpeg") ? ".jpg" : ".png")
+			if !files.exists Path {
+				networks.request R = networks.request_to Url
+				R.set_timeout 20
+				if R.save_to(Path) != 200 {
+					if files.exists Path {
+						files.delete Path
+					}
+					continue
+				}
+			}
+			Paths.add Path
 		}
 	}
 }
