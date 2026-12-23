@@ -297,6 +297,8 @@ object store : gui.window {
 
 	void draw {
 		Zones.clear
+		// (the desktop between the cards, as the suite's are: a canvas starts white)
+		C.fill_with look.window_fill
 		double W = (double)C.width
 		double H = (double)C.height
 		double G = look.gap
