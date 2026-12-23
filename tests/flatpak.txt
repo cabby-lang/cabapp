@@ -1,0 +1,2 @@
+org.gimp.GIMP	GNU Image Manipulation Program	Create images and edit photographs	2.10.38	flathub
+org.musescore.MuseScore	MuseScore	Create, play back and print sheet music	4.4.4	flathub

@@ -1,0 +1,76 @@
+// jobs.cby -- what CabApp does on threads of its own, so the window never
+// waits: the catalogue read (and what's installed, and what's new), and a
+// command run (an install, a removal, an update), its password given to
+// sudo on its input, never on its command line.
+
+use threads
+use shell
+use strings
+use local catalog
+use local system
+
+// Reads what there is: the system's apps, Flatpak's, the suite; what's
+// installed; and, if Updates, what's new (which can take a few seconds:
+// Flatpak's remotes, and GitHub for the suite).
+object loader : threads.worker {
+	bool Catalogue
+	bool Updates
+	list app Apps
+	lookup str bool Have
+	list update New
+	str Manager
+	str SystemName
+	bool Flatpak
+
+	void work {
+		Manager = system.manager
+		SystemName = system.name
+		Flatpak = system.has_flatpak
+		if Catalogue {
+			Apps = system.system_apps
+			tell "system " + Apps.length.text
+			for A in system.flatpak_apps {
+				Apps.add A.copy
+			}
+			for A in catalog.suite {
+				Apps.add A.copy
+			}
+		}
+		Have = system.installed
+		if Updates {
+			New = system.updates
+		}
+	}
+}
+
+// Runs one command: Password (if it asks for one) on its input. Ok if it
+// finished with 0; Said is the end of what it said (why, if it didn't).
+object runner : threads.worker {
+	str Command
+	str Password
+	bool Dry
+	str DryPassword          // (a test's: what the password is, when nothing's run; "" takes any)
+	bool Ok
+	str Said
+
+	void work {
+		if Dry {
+			Ok = DryPassword.length == 0 || Password == DryPassword || !Command.contains("sudo -S")
+			Said = Ok ? "would run: " + Command : "Sorry, try again."
+			Password = ""
+			return
+		}
+		str Out = shell.run_with "( " + Command + " ) 2>&1; echo \"cabapp-exit:$?\"", Password + "\n"
+		Password = ""
+		list str Parts = Out.split "cabapp-exit:"
+		Ok = Parts.length >= 2 && Parts[Parts.length - 1].trim == "0"
+		str Before = Parts.length >= 2 ? Parts[Parts.length - 2] : Out.copy
+		// (its last lines: what went wrong, if anything did)
+		list str Lines = Before.trim.split "\n"
+		long From = Lines.length > 4 ? Lines.length - 4 : 0
+		Said = ""
+		for i in From to Lines.length - 1 {
+			Said += (Said.length > 0 ? "\n" : "") + Lines[i]
+		}
+	}
+}

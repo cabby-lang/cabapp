@@ -1,0 +1,1405 @@
+// CabApp -- the software centre for Cabpatch, in Cabby, in the suite's one
+// look: apps in groups, as cards; where each can come from (the system's
+// packages, Flatpak, the Cabby suite) and whether it's installed; what's
+// new, and updating it. The system's apps are AppStream's (Debian's and
+// Arch's lists), Flatpak's its remotes', and the suite's are built from
+// their source on GitHub.
+//
+//   cabapp            the home page
+//   cabapp WORDS      looking for WORDS
+//   cabapp --installed   what's installed, and what's new
+//
+// By Thomas Paul Whalan.
+
+use gui
+use time
+use shell
+use files
+use directories
+use strings
+use local look
+use local catalog
+use local system
+use local jobs
+
+const int SIDE = 232          // the side card's width
+const int TOP = 52            // the search card's height
+const int PASSWORD_MINUTES = 5   // a password given is kept this long, then asked for again
+
+struct zone {
+	double X
+	double Y
+	double W
+	double H
+	str What
+	int N
+}
+
+struct job {
+	str Title
+	str Command
+	bool Asks
+	str Kind         // "install", "remove", "update", "refresh"
+	str Source
+	str Package
+}
+
+object store : gui.window {
+	gui.canvas C
+	list app Apps
+	lookup str bool Have
+	list update New
+	str Manager
+	str SystemName = "System"
+	bool Flatpak
+	bool Loading = true
+	bool Checking
+	bool Checked
+	str Page = "discover"      // "discover", "app", "installed"
+	str Group = ""             // a group's key, "suite", "well", or "" (the home page)
+	str From = "all"           // "all", FROM_SYSTEM, FROM_FLATPAK, FROM_SUITE
+	str Search
+	int Shown = -1             // the app on its page
+	double Scroll
+	double ScrollMax
+	list zone Zones
+	int Over = -1
+	loader Loader
+	loader Checker
+	runner Runner
+	list job Jobs
+	bool Running
+	job Now
+	bool Asking
+	str Password
+	long PasswordAt
+	str PasswordSaid
+	str Note
+	bool NoteBad
+	long NoteAt
+	bool Tells                 // $CABAPP_TELL: what it does, printed (for its tests)
+	bool Dry                   // $CABAPP_DRY: what it would run, said, not run
+	lookup str str IconFiles   // an icon's name: its file ("" if there's none)
+	list str Caches            // AppStream's icons, where the system keeps them (each place they came from)
+	bool CachesRead
+	bool Typing
+
+	void build {
+		set_title "CabApp"
+		set_size 1180, 780
+		set_background look.window_fill
+		if !look.cards {
+			set_margin 0
+		}
+		C = add_canvas 0, 0
+		C.on_draw draw
+		C.on_click clicked
+		C.on_mouse_move moved
+		C.on_wheel wheeled
+		on_key typed
+		on_text wrote
+		Tells = shell.has "CABAPP_TELL"
+		Dry = shell.has "CABAPP_DRY"
+		Loader.Catalogue = true
+		Loader.on_message loading
+		Loader.on_done loaded
+		Checker.Updates = true
+		Checker.on_done checked
+		Runner.on_done ran
+		Loader.start
+		every time.milliseconds(250), tick
+	}
+
+	// ---- what's read
+
+	void loading {
+		C.redraw
+	}
+
+	void loaded {
+		Apps = Loader.Apps.copy
+		Have = Loader.Have.copy
+		Manager = Loader.Manager.copy
+		SystemName = Loader.SystemName.copy
+		Flatpak = Loader.Flatpak
+		Loading = false
+		mark_installed
+		if Tells {
+			println "loaded", Apps.length, "apps;", count_installed, "installed;", SystemName, Manager
+		}
+		check_updates
+		C.redraw
+	}
+
+	void check_updates {
+		if Checking {
+			return
+		}
+		Checking = true
+		Checker.start
+	}
+
+	void checked {
+		New = Checker.New.copy
+		Have = Checker.Have.copy
+		Checking = false
+		Checked = true
+		mark_installed
+		if Tells {
+			println "updates", New.length
+		}
+		C.redraw
+	}
+
+	void mark_installed {
+		for i in Apps.length {
+			Apps[i].Installed = Have.contains Apps[i].Source + " " + Apps[i].Package
+		}
+	}
+
+	int count_installed {
+		int N = 0
+		for A in Apps {
+			if A.Installed {
+				N++
+			}
+		}
+		return N
+	}
+
+	// ---- what's shown: an app's in a list if it's from where's chosen, in
+	// the group (or found by the words), and isn't one already in it from
+	// elsewhere (the one installed, or the system's, is kept)
+
+	bool from_chosen const app &A const {
+		return From == "all" || A.Source == From
+	}
+
+	list int results {
+		list int Picked
+		list int Scores
+		lookup str int At         // an app's plain id: where it is in Picked
+		list group Groups = catalog.groups
+		list str Well = catalog.well_known
+		for i in Apps.length {
+			app A = Apps[i].copy
+			if !from_chosen A {
+				continue
+			}
+			int S = catalog.score A, Search
+			if S <= 0 {
+				continue
+			}
+			if Search.length == 0 {
+				if Group == "suite" && A.Source != FROM_SUITE {
+					continue
+				}
+				if Group == "well" {
+					long W = Well.find A.plain_id
+					if W < 0 {
+						W = Well.find A.Package.lower
+					}
+					if W < 0 {
+						continue
+					}
+					S = 1000 - (int)W
+				}
+				if Group.length > 0 && Group != "suite" && Group != "well" {
+					bool In = false
+					for G in Groups {
+						if G.Key == Group && catalog.in_group(A, G) {
+							In = true
+						}
+					}
+					if !In {
+						continue
+					}
+				}
+			}
+			str Key = A.plain_id
+			if At.contains Key {
+				int Was = Picked[At[Key]]
+				if A.Installed && !Apps[Was].Installed {
+					Picked[At[Key]] = (int)i
+				}
+				continue
+			}
+			At[Key] = (int)Picked.length
+			Picked.add (int)i
+			Scores.add S
+		}
+		// the best first, then by name
+		for i in 1 to Picked.length - 1 {
+			long j = i
+			while j > 0 && better(Picked[j], Scores[j], Picked[j - 1], Scores[j - 1]) {
+				int T = Picked[j]
+				Picked[j] = Picked[j - 1]
+				Picked[j - 1] = T
+				int U = Scores[j]
+				Scores[j] = Scores[j - 1]
+				Scores[j - 1] = U
+				j--
+			}
+		}
+		return Picked
+	}
+
+	bool better int A, int Sa, int B, int Sb const {
+		if Sa != Sb {
+			return Sa > Sb
+		}
+		return Apps[A].Name.lower < Apps[B].Name.lower
+	}
+
+	// the same app from everywhere it comes from (its page's "Install it from")
+	list int offers int I const {
+		list int Out
+		str Key = Apps[I].plain_id
+		for i in Apps.length {
+			if Apps[i].plain_id == Key {
+				Out.add (int)i
+			}
+		}
+		return Out
+	}
+
+	int group_count const group &G const {
+		int N = 0
+		lookup str bool Seen
+		for A in Apps {
+			if from_chosen(A) && catalog.in_group(A, G) && !Seen.contains(A.plain_id) {
+				Seen[A.plain_id] = true
+				N++
+			}
+		}
+		return N
+	}
+
+	// ---- drawing
+
+	void zone_add double X, double Y, double W, double H, const str &What, int N {
+		Zones.add zone{.X = X, .Y = Y, .W = W, .H = H, .What = What.copy, .N = N}
+	}
+
+	int zone_at double X, double Y const {
+		int Found = -1
+		for i in Zones.length {
+			if X >= Zones[i].X && X < Zones[i].X + Zones[i].W && Y >= Zones[i].Y && Y < Zones[i].Y + Zones[i].H {
+				Found = (int)i
+			}
+		}
+		return Found
+	}
+
+	bool over const str &What, int N const {
+		return Over >= 0 && Over < Zones.length && Zones[Over].What == What && Zones[Over].N == N
+	}
+
+	void draw {
+		Zones.clear
+		double W = (double)C.width
+		double H = (double)C.height
+		double G = look.gap
+		C.set_font "Sans 13"
+		draw_side 0.0, 0.0, (double)SIDE, H
+		double X = (double)SIDE + G
+		double Mw = W - X
+		draw_search X, 0.0, Mw
+		double Y = (double)TOP + G
+		look.card_at C, X, Y, Mw, H - Y
+		C.clip X + 1.0, Y + 1.0, Mw - 2.0, H - Y - 2.0
+		double Top = Y + 20.0 - Scroll
+		double End = Top
+		if Loading {
+			C.set_color SUBTEXT
+			C.write X + 24.0, Top, "Reading what there is…"
+		} else if Page == "app" && Shown >= 0 {
+			End = draw_app X + 24.0, Top, Mw - 48.0
+		} else if Page == "installed" {
+			End = draw_installed X + 24.0, Top, Mw - 48.0
+		} else if Search.length > 0 || Group.length > 0 {
+			End = draw_list X + 24.0, Top, Mw - 48.0
+		} else {
+			End = draw_home X + 24.0, Top, Mw - 48.0
+		}
+		C.unclip
+		ScrollMax = End + Scroll - (H - 20.0)
+		if ScrollMax < 0.0 {
+			ScrollMax = 0.0
+		}
+		if Asking {
+			draw_password W, H
+		}
+	}
+
+	void draw_side double X, double Y, double W, double H {
+		look.card_at C, X, Y, W, H
+		C.set_font "Sans Bold 16"
+		C.set_color TEXT
+		C.write X + 22.0, Y + 18.0, "CabApp"
+		C.set_font "Sans 13"
+		double Ny = Y + 60.0
+		side_item X + 10.0, Ny, W - 20.0, "search", "Discover", "", "discover", Page != "installed"
+		str Count = Loading ? "" : count_installed.text
+		side_item X + 10.0, Ny + 40.0, W - 20.0, "check", "Installed", Count, "installed", Page == "installed"
+		str Ups = Checking && !Checked ? "…" : (New.length > 0 ? New.length.text : "")
+		side_item X + 10.0, Ny + 80.0, W - 20.0, "downloads", "Updates", Ups, "updates", false
+		double Fy = Ny + 140.0
+		C.set_font "Sans Bold 11"
+		C.set_color SUBTEXT
+		C.write X + 22.0, Fy, "FROM"
+		C.set_font "Sans 13"
+		list str Keys = {"all", FROM_SYSTEM.copy, FROM_FLATPAK.copy, FROM_SUITE.copy}
+		list str Names = {"Everywhere", SystemName.copy, "Flatpak", "Cabby suite"}
+		double Ry = Fy + 22.0
+		for i in Keys.length {
+			if Keys[i] == FROM_FLATPAK && !Flatpak {
+				continue
+			}
+			bool On = From == Keys[i]
+			if On || over("from", (int)i) {
+				C.set_color On ? ACCENT.copy : BORDER.copy
+				C.fill_round_rectangle X + 10.0, Ry, W - 20.0, 32.0, look.control_radius
+			}
+			C.set_color On ? ON_ACCENT.copy : TEXT.copy
+			C.write X + 22.0, Ry + 8.0, Names[i]
+			zone_add X + 10.0, Ry, W - 20.0, 32.0, "from", (int)i
+			Ry += 36.0
+		}
+		// what it's doing: a job, or what was done
+		C.set_font "Sans 12"
+		double By = Y + H - 54.0
+		if Running {
+			C.set_color ACCENT
+			C.fill_round_rectangle X + 12.0, By + 34.0, (W - 24.0) * (0.15 + 0.7 * (double)((gui.now_ms / 40) % 100) / 100.0), 4.0, 2.0
+			C.set_color TEXT
+			C.write X + 14.0, By + 10.0, look.fitted(C, Now.Title + "…", W - 28.0)
+			if Jobs.length > 0 {
+				C.set_color SUBTEXT
+				C.write X + 14.0, By - 10.0, "then " + Jobs.length.text + " more"
+			}
+		} else if Note.length > 0 {
+			C.set_color NoteBad ? DANGER.copy : SUBTEXT.copy
+			C.write X + 14.0, By + 10.0, look.fitted(C, Note, W - 28.0)
+		}
+		C.set_font "Sans 13"
+	}
+
+	void side_item double X, double Y, double W, const str &Icon, const str &Words, const str &Count, const str &What, bool On {
+		if On || over(What, 0) {
+			C.set_color On ? ACCENT.copy : BORDER.copy
+			C.fill_round_rectangle X, Y, W, 34.0, look.control_radius
+		}
+		look.icon C, Icon, X + 10.0, Y + 5.0, 22.0, On ? ON_ACCENT.copy : TEXT.copy
+		C.set_color On ? ON_ACCENT.copy : TEXT.copy
+		C.write X + 42.0, Y + 9.0, Words
+		if Count.length > 0 {
+			C.set_color On ? ON_ACCENT.copy : SUBTEXT.copy
+			C.write X + W - 12.0 - C.text_width(Count), Y + 9.0, Count
+		}
+		zone_add X, Y, W, 34.0, What, 0
+	}
+
+	void draw_search double X, double Y, double W {
+		look.card_edged C, X, Y, W, (double)TOP, Search.length > 0 ? ACCENT.copy : BORDER.copy
+		look.icon C, "search", X + 16.0, Y + 14.0, 22.0, SUBTEXT
+		if Search.length == 0 {
+			C.set_color FAINT
+			C.write X + 48.0, Y + 17.0, "Search apps: a name, or what it does"
+		} else {
+			C.set_color TEXT
+			str Shown2 = look.fitted C, Search, W - 100.0
+			C.write X + 48.0, Y + 17.0, Shown2
+			if !Asking && (gui.now_ms / 530) % 2 == 0 {
+				C.fill_rectangle X + 49.0 + C.text_width(Shown2), Y + 15.0, 1.5, 20.0
+			}
+			str Ink411 = over("clear", 0) ? TEXT.copy : SUBTEXT.copy
+			look.icon C, "close", X + W - 38.0, Y + 14.0, 22.0, Ink411
+			zone_add X + W - 44.0, Y + 8.0, 36.0, 36.0, "clear", 0
+		}
+	}
+
+	// ---- the home page: the suite, the groups, the well known
+
+	double heading double X, double Y, const str &Title, const str &Under {
+		C.set_font "Sans Bold 17"
+		C.set_color TEXT
+		C.write X, Y, Title
+		C.set_font "Sans 13"
+		if Under.length > 0 {
+			C.set_color SUBTEXT
+			C.write X, Y + 26.0, Under
+			return Y + 56.0
+		}
+		return Y + 34.0
+	}
+
+	double draw_home double X, double Y, double W {
+		list int Suite
+		list int Well
+		list str Known = catalog.well_known
+		for i in Apps.length {
+			if Apps[i].Source == FROM_SUITE && from_chosen(Apps[i]) {
+				Suite.add (int)i
+			}
+		}
+		// (the well known, in their order, once each)
+		lookup str bool Seen
+		for K in Known {
+			for i in Apps.length {
+				if from_chosen(Apps[i]) && (Apps[i].plain_id == K || Apps[i].Package.lower == K) && !Seen.contains(Apps[i].Name.lower) {
+					Seen[Apps[i].Name.lower] = true
+					Well.add (int)i
+				}
+			}
+		}
+		double Ty = Y
+		int Cols = W > 900.0 ? 4 : (W > 620.0 ? 3 : 2)
+		if Suite.length > 0 {
+			Ty = heading X, Ty, "The Cabby suite", "Made for this desktop, in one look. Installed ones open; the rest install in a click."
+			str All = "See all " + Suite.length.text
+			C.set_color over("group", -1) ? TEXT.copy : ACCENT.copy
+			C.write X + W - C.text_width(All), Y + 4.0, All
+			zone_add X + W - C.text_width(All) - 8.0, Y, C.text_width(All) + 16.0, 24.0, "group", -1
+			list int Row
+			for i in Suite.length {
+				if i < Cols {
+					Row.add Suite[i]
+				}
+			}
+			Ty = draw_cards(X, Ty, W, Row, Cols) + 26.0
+		}
+		Ty = heading X, Ty, "Discover", ""
+		list group Groups = catalog.groups
+		double Gw = (W - (double)(Cols - 1) * 12.0) / (double)Cols
+		for g in Groups.length {
+			double Gx = X + (double)(g % Cols) * (Gw + 12.0)
+			double Gy = Ty + (double)(g / Cols) * 70.0
+			str Edge = over("group", (int)g) ? ACCENT.copy : BORDER.copy
+			look.card_edged C, Gx, Gy, Gw, 58.0, Edge
+			C.set_font "Sans Bold 14"
+			C.set_color TEXT
+			C.write Gx + 16.0, Gy + 12.0, look.fitted(C, Groups[g].Title, Gw - 32.0)
+			C.set_font "Sans 12"
+			C.set_color SUBTEXT
+			int N = group_count Groups[g]
+			C.write Gx + 16.0, Gy + 33.0, N.text + (N == 1 ? " app" : " apps")
+			C.set_font "Sans 13"
+			zone_add Gx, Gy, Gw, 58.0, "group", (int)g
+		}
+		Ty += (double)((Groups.length + Cols - 1) / Cols) * 70.0 + 20.0
+		if Well.length > 0 {
+			Ty = heading X, Ty, "Well known", ""
+			list int First
+			for i in Well.length {
+				if i < Cols * 2 {
+					First.add Well[i]
+				}
+			}
+			Ty = draw_cards X, Ty, W, First, Cols
+		}
+		return Ty
+	}
+
+	// a group's apps, or what the words found
+	double draw_list double X, double Y, double W {
+		list int Found = results
+		str Title
+		if Search.length > 0 {
+			Title = Found.length.text + (Found.length == 1 ? " app" : " apps") + " for “" + Search + "”"
+		} else if Group == "suite" {
+			Title = "The Cabby suite"
+		} else if Group == "well" {
+			Title = "Well known"
+		} else {
+			for G in catalog.groups {
+				if G.Key == Group {
+					Title = G.Title.copy
+				}
+			}
+		}
+		str Ink508 = over("home", 0) ? TEXT.copy : SUBTEXT.copy
+		look.icon C, "left", X - 4.0, Y, 22.0, Ink508
+		zone_add X - 8.0, Y - 4.0, 30.0, 30.0, "home", 0
+		double Ty = heading X + 26.0, Y, Title, ""
+		list int Some
+		for i in Found.length {
+			if i < 240 {
+				Some.add Found[i]
+			}
+		}
+		if Found.length == 0 {
+			C.set_color SUBTEXT
+			C.write X, Ty, Search.length > 0 ? "Nothing's called that, or does that." : "There's nothing here from where's chosen."
+			return Ty + 30.0
+		}
+		int Cols = W > 900.0 ? 3 : 2
+		return draw_cards X, Ty, W, Some, Cols
+	}
+
+	// cards, Cols across: each an app's icon, name, what it does, where
+	// it's from, and its button
+	double draw_cards double X, double Y, double W, const list int &Which, int Cols {
+		double Cw = (W - (double)(Cols - 1) * 12.0) / (double)Cols
+		double Ch = 96.0
+		for k in Which.length {
+			int I = Which[k]
+			double Cx = X + (double)(k % Cols) * (Cw + 12.0)
+			double Cy = Y + (double)(k / Cols) * (Ch + 12.0)
+			str Ink535 = over("app", I) ? ACCENT.copy : BORDER.copy
+			look.card_edged C, Cx, Cy, Cw, Ch, Ink535
+			zone_add Cx, Cy, Cw, Ch, "app", I
+			draw_icon Apps[I].copy, Cx + 14.0, Cy + 16.0, 44.0
+			C.set_font "Sans Bold 14"
+			C.set_color TEXT
+			C.write Cx + 70.0, Cy + 14.0, look.fitted(C, Apps[I].Name, Cw - 84.0)
+			C.set_font "Sans 12"
+			C.set_color SUBTEXT
+			C.write Cx + 70.0, Cy + 34.0, look.fitted(C, Apps[I].Summary, Cw - 84.0)
+			C.set_color FAINT
+			str Words545 = source_name Apps[I].Source
+			C.write Cx + 70.0, Cy + 66.0, look.fitted(C, Words545, Cw - 180.0)
+			C.set_font "Sans 13"
+			card_button Cx + Cw - 96.0, Cy + Ch - 42.0, 84.0, I
+		}
+		return Y + (double)((Which.length + Cols - 1) / Cols) * (Ch + 12.0)
+	}
+
+	str source_name const str &Source const {
+		if Source == FROM_FLATPAK {
+			return "Flatpak"
+		}
+		if Source == FROM_SUITE {
+			return "Cabby suite"
+		}
+		return SystemName.copy
+	}
+
+	// what an app's button says: Open, Update, Install (or what's being done)
+	str button_words int I const {
+		if busy_with I {
+			return "…"
+		}
+		if Apps[I].Installed {
+			return has_update(Apps[I].Source, Apps[I].Package) ? "Update" : "Open"
+		}
+		return "Install"
+	}
+
+	void card_button double X, double Y, double W, int I {
+		str Words = button_words I
+		bool Main = Words == "Install" || Words == "Update"
+		bool Lit = over "button", I
+		look.button C, X, Y, W, Words, Main ? (Lit ? TEXT.copy : ACCENT.copy) : (Lit ? BORDER.copy : FIELD.copy), Main ? (Lit ? CARD.copy : ON_ACCENT.copy) : TEXT.copy
+		zone_add X, Y, W, 32.0, "button", I
+	}
+
+	// an app's icon, from its theme or AppStream's own, or its letter
+	void draw_icon const app &A, double X, double Y, double Size {
+		str File = icon_file A
+		if File.length > 0 {
+			C.image_fitted X, Y, Size, Size, File
+			return
+		}
+		C.set_color A.Source == FROM_SUITE ? ACCENT.copy : BORDER.copy
+		C.fill_round_rectangle X, Y, Size, Size, Size / 4.0
+		C.set_color A.Source == FROM_SUITE ? ON_ACCENT.copy : TEXT.copy
+		C.set_font "Sans Bold " + ((int)(Size / 2.2)).text
+		look.write_centered C, X + Size / 2.0, Y + Size / 2.0 - Size / 4.0, A.letter
+		C.set_font "Sans 13"
+	}
+
+	str icon_file const app &A {
+		str Key = A.Source + ":" + (A.Icon.length > 0 ? A.Icon : A.Id)
+		if IconFiles.contains Key {
+			return IconFiles[Key].copy
+		}
+		str Found = ""
+		list str Names
+		if A.Icon.length > 0 {
+			Names.add A.Icon.copy
+		}
+		Names.add A.plain_id
+		if A.Source == FROM_SUITE {
+			Names.add A.Package.copy
+		}
+		list str Dirs = {"/usr/share/icons/hicolor/128x128/apps", "/usr/share/icons/hicolor/64x64/apps", "/usr/share/icons/hicolor/scalable/apps", "/usr/share/icons/hicolor/48x48/apps", "/usr/share/pixmaps"}
+		if A.Source == FROM_FLATPAK {
+			Dirs = {shell.get("HOME") + "/.local/share/flatpak/exports/share/icons/hicolor/128x128/apps", "/var/lib/flatpak/exports/share/icons/hicolor/128x128/apps", shell.get("HOME") + "/.local/share/flatpak/appstream/flathub/x86_64/active/icons/128x128", "/var/lib/flatpak/appstream/flathub/x86_64/active/icons/128x128", shell.get("HOME") + "/.local/share/flatpak/appstream/flathub/x86_64/active/icons/64x64", "/var/lib/flatpak/appstream/flathub/x86_64/active/icons/64x64"}
+		}
+		list str Ends = {".png", ".svg"}
+		// (AppStream's own, which the system keeps: "gimp_gimp.png", the
+		// package's name, then the icon's)
+		if A.Source == FROM_SYSTEM && A.Icon.length > 0 {
+			read_caches
+			for D in Caches {
+				str F = D + "/" + A.Package + "_" + A.Icon + ".png"
+				if Found.length == 0 && files.exists(F) {
+					Found = F.copy
+				}
+			}
+		}
+		for N in Names {
+			for D in Dirs {
+				for E in Ends {
+					if Found.length == 0 && files.exists(D + "/" + N + E) {
+						Found = D + "/" + N + E
+					}
+				}
+			}
+		}
+		IconFiles[Key] = Found.copy
+		return Found
+	}
+
+	// where AppStream's icons are kept: Debian's /var/lib/swcatalog, Arch's
+	// /usr/share/swcatalog, a folder for each place they came from
+	void read_caches {
+		if CachesRead {
+			return
+		}
+		CachesRead = true
+		list str Roots = {"/var/lib/swcatalog/icons", "/usr/share/swcatalog/icons", "/var/lib/app-info/icons", "/usr/share/app-info/icons"}
+		list str Sizes = {"128x128", "64x64"}
+		for R in Roots {
+			if !directories.exists R {
+				continue
+			}
+			for O in directories.list R {
+				for S in Sizes {
+					if directories.exists R + "/" + O + "/" + S {
+						Caches.add R + "/" + O + "/" + S
+					}
+				}
+			}
+		}
+	}
+
+	// ---- an app's page: what it is, and where it can come from
+
+	double draw_app double X, double Y, double W {
+		app A = Apps[Shown].copy
+		str Ink632 = over("back", 0) ? TEXT.copy : SUBTEXT.copy
+		look.icon C, "left", X - 4.0, Y, 22.0, Ink632
+		zone_add X - 8.0, Y - 4.0, 30.0, 30.0, "back", 0
+		double Ty = Y + 34.0
+		draw_icon A, X, Ty, 80.0
+		C.set_font "Sans Bold 24"
+		C.set_color TEXT
+		C.write X + 100.0, Ty + 6.0, look.fitted(C, A.Name, W - 100.0)
+		C.set_font "Sans 14"
+		C.set_color SUBTEXT
+		C.write X + 100.0, Ty + 42.0, look.fitted(C, A.Summary, W - 100.0)
+		C.set_font "Sans 12"
+		list str Facts
+		for G in catalog.groups {
+			if catalog.in_group(A, G) && Facts.length == 0 {
+				Facts.add G.Title.copy
+			}
+		}
+		if A.License.length > 0 {
+			Facts.add A.License.copy
+		}
+		if A.Developer.length > 0 {
+			Facts.add "by " + A.Developer
+		}
+		C.set_color FAINT
+		C.write X + 100.0, Ty + 64.0, look.fitted(C, Facts.join("  ·  "), W - 100.0)
+		C.set_font "Sans 13"
+		Ty += 104.0
+		// where it can come from: each the same program, newer or not
+		list int From2 = offers Shown
+		look.card_at C, X, Ty, W, 58.0 + 52.0 * (double)From2.length
+		C.set_font "Sans Bold 14"
+		C.set_color TEXT
+		C.write X + 18.0, Ty + 14.0, From2.length > 1 ? "Install it from" : "From"
+		C.set_font "Sans 12"
+		C.set_color SUBTEXT
+		C.write X + 18.0, Ty + 34.0, From2.length > 1 ? "Each is the same program: they differ in how new it is and how it updates." : (system.asks(A.Source) ? "Installing asks for your password, then goes on in the background." : "It installs for you alone: no password.")
+		C.set_font "Sans 13"
+		double Ry = Ty + 58.0
+		for k in From2.length {
+			int I = From2[k]
+			C.set_color BORDER
+			C.fill_rectangle X + 18.0, Ry - 4.0, W - 36.0, 1.0
+			C.set_color TEXT
+			str Where = source_name Apps[I].Source
+			if Apps[I].Source == FROM_SYSTEM && Apps[I].Package.length > 0 {
+				Where += " (" + Apps[I].Package + ")"
+			}
+			C.write X + 18.0, Ry + 12.0, look.fitted(C, Where, W - 360.0)
+			C.set_color SUBTEXT
+			str About = Apps[I].Version.length > 0 ? Apps[I].Version.copy : ""
+			if Apps[I].Installed {
+				About = About.length > 0 ? About + "  ·  installed" : "installed"
+			}
+			C.write X + W - 330.0, Ry + 12.0, look.fitted(C, About, 130.0)
+			card_button X + W - 190.0, Ry + 5.0, 84.0, I
+			if Apps[I].Installed && !busy_with(I) {
+				bool Lit = over "remove", I
+				look.button C, X + W - 100.0, Ry + 5.0, 84.0, "Remove", Lit ? DANGER.copy : FIELD.copy, Lit ? ON_ACCENT.copy : TEXT.copy
+				zone_add X + W - 100.0, Ry + 5.0, 84.0, 32.0, "remove", I
+			}
+			Ry += 52.0
+		}
+		Ty = Ry + 24.0
+		if A.Description.length > 0 {
+			C.set_color TEXT
+			for Line in wrapped A.Description, W {
+				C.write X, Ty, Line
+				Ty += 21.0
+			}
+		}
+		if A.Homepage.length > 0 {
+			Ty += 10.0
+			C.set_color over("homepage", 0) ? TEXT.copy : ACCENT.copy
+			C.write X, Ty, A.Homepage
+			zone_add X, Ty - 4.0, C.text_width(A.Homepage), 24.0, "homepage", 0
+			Ty += 24.0
+		}
+		return Ty
+	}
+
+	// Text in lines no wider than Width (its own lines kept)
+	list str wrapped const str &Text, double Width {
+		list str Out
+		for Para in Text.split "\n" {
+			str Line = ""
+			for Word in Para.split " " {
+				str Try = Line.length == 0 ? Word.copy : Line + " " + Word
+				if C.text_width(Try) > Width && Line.length > 0 {
+					Out.add Line
+					Line = Word.copy
+				} else {
+					Line = Try
+				}
+			}
+			Out.add Line
+		}
+		return Out
+	}
+
+	// ---- installed, and what's new
+
+	double draw_installed double X, double Y, double W {
+		double Ty = Y
+		// what's new
+		str Count = New.length == 1 ? "1 update" : New.length.text + " updates"
+		C.set_font "Sans Bold 17"
+		C.set_color TEXT
+		C.write X, Ty, Checking ? "Looking for updates…" : (New.length == 0 ? "Up to date" : Count)
+		C.set_font "Sans 13"
+		double Bx = X + W - 108.0
+		if New.length > 0 && !Checking {
+			bool Lit = over "update_all", 0
+			look.button C, Bx, Ty - 6.0, 108.0, "Update all", Lit ? TEXT.copy : ACCENT.copy, Lit ? CARD.copy : ON_ACCENT.copy
+			zone_add Bx, Ty - 6.0, 108.0, 32.0, "update_all", 0
+			Bx -= 120.0
+		}
+		if !Checking {
+			bool Lit = over "check_now", 0
+			look.button C, Bx, Ty - 6.0, 108.0, "Check now", Lit ? BORDER.copy : FIELD.copy, TEXT
+			zone_add Bx, Ty - 6.0, 108.0, 32.0, "check_now", 0
+		}
+		Ty += 40.0
+		int Others = 0
+		for u in New.length {
+			int I = app_for New[u].Source, New[u].Package
+			if I < 0 && New[u].Source == FROM_SYSTEM {
+				Others++
+				continue
+			}
+			look.card_at C, X, Ty, W, 56.0
+			if I >= 0 {
+				draw_icon Apps[I].copy, X + 12.0, Ty + 10.0, 36.0
+			}
+			C.set_color TEXT
+			str Name = I >= 0 ? Apps[I].Name.copy : New[u].Package.copy
+			C.write X + 60.0, Ty + 10.0, look.fitted(C, Name, W - 300.0)
+			C.set_font "Sans 12"
+			C.set_color SUBTEXT
+			C.write X + 60.0, Ty + 30.0, source_name(New[u].Source) + "  ·  " + New[u].From + " → " + New[u].To
+			C.set_font "Sans 13"
+			bool Lit = over "update", (int)u
+			bool Busy = busy_with_update New[u].Source, New[u].Package
+			look.button C, X + W - 96.0, Ty + 12.0, 84.0, Busy ? "…" : "Update", Lit ? TEXT.copy : ACCENT.copy, Lit ? CARD.copy : ON_ACCENT.copy
+			zone_add X + W - 96.0, Ty + 12.0, 84.0, 32.0, "update", (int)u
+			Ty += 64.0
+		}
+		if Others > 0 {
+			look.card_at C, X, Ty, W, 56.0
+			C.set_color TEXT
+			C.write X + 18.0, Ty + 10.0, "The system's own packages"
+			C.set_font "Sans 12"
+			C.set_color SUBTEXT
+			C.write X + 18.0, Ty + 30.0, Others.text + (Others == 1 ? " package" : " packages") + " (libraries, security updates): Update all has them"
+			C.set_font "Sans 13"
+			Ty += 64.0
+		}
+		Ty += 20.0
+		// what's installed: apps only (the system's own packages stay out of the way)
+		list int Mine
+		for i in Apps.length {
+			if Apps[i].Installed && from_chosen(Apps[i]) {
+				Mine.add (int)i
+			}
+		}
+		Ty = heading X, Ty, "Installed apps", Mine.length.text + " from " + (From == "all" ? "everywhere" : source_name(From)) + "; only apps are listed"
+		for k in Mine.length {
+			int I = Mine[k]
+			C.set_color BORDER
+			C.fill_rectangle X, Ty, W, 1.0
+			zone_add X, Ty, W - 200.0, 52.0, "app", I
+			draw_icon Apps[I].copy, X + 4.0, Ty + 8.0, 36.0
+			C.set_color TEXT
+			C.write X + 52.0, Ty + 8.0, look.fitted(C, Apps[I].Name, W - 320.0)
+			C.set_font "Sans 12"
+			C.set_color SUBTEXT
+			str Words807 = source_name(Apps[I].Source) + "  ·  " + Apps[I].Summary
+			C.write X + 52.0, Ty + 28.0, look.fitted(C, Words807, W - 320.0)
+			C.set_font "Sans 13"
+			card_button X + W - 188.0, Ty + 10.0, 84.0, I
+			if !busy_with(I) {
+				bool Lit = over "remove", I
+				look.button C, X + W - 96.0, Ty + 10.0, 84.0, "Remove", Lit ? DANGER.copy : FIELD.copy, Lit ? ON_ACCENT.copy : TEXT.copy
+				zone_add X + W - 96.0, Ty + 10.0, 84.0, 32.0, "remove", I
+			}
+			Ty += 52.0
+		}
+		return Ty + 10.0
+	}
+
+	int app_for const str &Source, const str &Package const {
+		for i in Apps.length {
+			if Apps[i].Source == Source && Apps[i].Package == Package {
+				return (int)i
+			}
+		}
+		return -1
+	}
+
+	bool has_update const str &Source, const str &Package const {
+		for U in New {
+			if U.Source == Source && U.Package == Package {
+				return true
+			}
+		}
+		return false
+	}
+
+	// ---- the password: asked for in a card over the window, as Cabsettings asks
+
+	void draw_password double W, double H {
+		C.set_color "#00000088"
+		C.fill_rectangle 0.0, 0.0, W, H
+		double Dw = 420.0
+		double Dh = 208.0
+		double X = (W - Dw) / 2.0
+		double Y = (H - Dh) / 2.0
+		look.card_edged C, X, Y, Dw, Dh, ACCENT
+		C.set_font "Sans Bold 15"
+		C.set_color TEXT
+		C.write X + 24.0, Y + 20.0, look.fitted(C, Now.Title, Dw - 48.0)
+		C.set_font "Sans 12"
+		C.set_color SUBTEXT
+		C.write X + 24.0, Y + 46.0, "It changes the system, so it asks for the password for " + (shell.has("USER") ? shell.get("USER") : "you") + "."
+		C.set_font "Sans 13"
+		C.set_color FIELD
+		C.fill_round_rectangle X + 24.0, Y + 76.0, Dw - 48.0, 36.0, look.control_radius
+		C.set_color TEXT
+		str Dots = "•".repeat((int)Password.length)
+		C.write X + 36.0, Y + 85.0, Dots
+		if (gui.now_ms / 530) % 2 == 0 {
+			C.fill_rectangle X + 37.0 + C.text_width(Dots), Y + 84.0, 1.5, 20.0
+		}
+		if PasswordSaid.length > 0 {
+			C.set_font "Sans 12"
+			C.set_color DANGER
+			C.write X + 24.0, Y + 120.0, look.fitted(C, PasswordSaid, Dw - 48.0)
+			C.set_font "Sans 13"
+		}
+		bool LitNo = over "pw_cancel", 0
+		look.button C, X + Dw - 228.0, Y + Dh - 52.0, 96.0, "Cancel", LitNo ? BORDER.copy : FIELD.copy, TEXT
+		zone_add X + Dw - 228.0, Y + Dh - 52.0, 96.0, 32.0, "pw_cancel", 0
+		bool Ready = Password.length > 0
+		bool LitGo = over "pw_go", 0
+		look.button C, X + Dw - 120.0, Y + Dh - 52.0, 96.0, "Go ahead", Ready ? (LitGo ? TEXT.copy : ACCENT.copy) : TRACK.copy, Ready ? (LitGo ? CARD.copy : ON_ACCENT.copy) : FAINT.copy
+		zone_add X + Dw - 120.0, Y + Dh - 52.0, 96.0, 32.0, "pw_go", 0
+	}
+
+	// ---- doing things: one job at a time, the rest waiting their turn
+
+	bool busy_with int I const {
+		return busy_with_update(Apps[I].Source, Apps[I].Package) || (Running && Now.Source == Apps[I].Source && Now.Package == Apps[I].Package)
+	}
+
+	bool busy_with_update const str &Source, const str &Package const {
+		if Running && Now.Source == Source && (Now.Package == Package || (Now.Package.length == 0 && Source == FROM_SYSTEM)) {
+			return true
+		}
+		for J in Jobs {
+			if J.Source == Source && J.Package == Package {
+				return true
+			}
+		}
+		return false
+	}
+
+	void queue job J {
+		if Tells {
+			println "queued:", J.Title
+		}
+		Jobs.add J
+		if !Running && !Asking {
+			start_next
+		}
+	}
+
+	void start_next {
+		if Jobs.length == 0 {
+			return
+		}
+		Now = Jobs[0].copy
+		if Now.Asks && (Password.length == 0 || gui.now_ms - PasswordAt > (long)PASSWORD_MINUTES * 60000) {
+			Password = ""
+			Asking = true
+			C.redraw
+			return
+		}
+		Jobs.remove_at 0
+		run_now
+	}
+
+	void run_now {
+		Running = true
+		Runner.Command = Now.Command.copy
+		Runner.Password = Now.Asks ? Password.copy : ""
+		Runner.Dry = Dry
+		Runner.DryPassword = shell.has("CABAPP_DRY_PASSWORD") ? shell.get("CABAPP_DRY_PASSWORD") : ""
+		if Tells {
+			println "running:", Now.Title
+		}
+		Runner.start
+		C.redraw
+	}
+
+	void ran {
+		Running = false
+		bool Ok = Runner.Ok
+		str Said = Runner.Said.copy
+		if Tells {
+			if Dry && Ok {
+				println Said
+			}
+			println "done:", Now.Title, Ok ? "ok" : "failed"
+		}
+		if !Ok && (Said.contains("incorrect password") || Said.contains("Sorry, try again") || Said.contains("no password was provided")) {
+			// (the password didn't work: asked again, the job first in line)
+			Password = ""
+			PasswordSaid = "That password didn't work: try again."
+			Jobs.insert 0, Now.copy
+			Asking = true
+			C.redraw
+			return
+		}
+		if Ok {
+			say_note done_words(Now), false
+			job Done = Now.copy
+			after_job Done
+		} else {
+			list str Lines = Said.split "\n"
+			say_note Now.Title + " didn't finish: " + (Lines.length > 0 ? Lines[Lines.length - 1] : ""), true
+		}
+		start_next
+		C.redraw
+	}
+
+	str done_words const job &J const {
+		if J.Kind == "install" {
+			return J.Title.replace "Installing", "Installed"
+		}
+		if J.Kind == "remove" {
+			return J.Title.replace "Removing", "Removed"
+		}
+		if J.Kind == "refresh" {
+			return "The lists are up to date"
+		}
+		return J.Title.replace "Updating", "Updated"
+	}
+
+	// what's installed, read again (or, when nothing was run, as it would be)
+	void after_job const job &J {
+		str Key = J.Source + " " + J.Package
+		if Dry {
+			if J.Kind == "install" {
+				Have[Key] = true
+			} else if J.Kind == "remove" && Have.contains(Key) {
+				Have.remove Key
+			}
+			list update Left
+			for U in New {
+				bool Done = J.Kind == "update" && U.Source == J.Source && (U.Package == J.Package || (J.Package.length == 0 && J.Source == FROM_SYSTEM))
+				if !Done {
+					Left.add U.copy
+				}
+			}
+			New = Left
+			mark_installed
+			return
+		}
+		Checked = false
+		check_updates
+	}
+
+	void say_note const str &Words, bool Bad {
+		Note = Words.copy
+		NoteBad = Bad
+		NoteAt = gui.now_ms
+	}
+
+	void install int I {
+		app A = Apps[I].copy
+		queue job{.Title = "Installing " + A.Name, .Command = system.install_command(A), .Asks = system.asks(A.Source), .Kind = "install", .Source = A.Source.copy, .Package = A.Package.copy}
+	}
+
+	void remove int I {
+		app A = Apps[I].copy
+		queue job{.Title = "Removing " + A.Name, .Command = system.remove_command(A), .Asks = system.asks(A.Source), .Kind = "remove", .Source = A.Source.copy, .Package = A.Package.copy}
+	}
+
+	void update_one const str &Source, const str &Package {
+		int I = app_for Source, Package
+		str Name = I >= 0 ? Apps[I].Name.copy : Package.copy
+		queue job{.Title = "Updating " + Name, .Command = system.update_command(Source, Package), .Asks = system.asks(Source), .Kind = "update", .Source = Source.copy, .Package = Package.copy}
+	}
+
+	// everything: the system's all at once (its own packages with them),
+	// then Flatpak's, then the suite's, one by one
+	void update_all {
+		bool System2 = false
+		bool Flat = false
+		for U in New {
+			if U.Source == FROM_SYSTEM {
+				System2 = true
+			} else if U.Source == FROM_FLATPAK {
+				Flat = true
+			}
+		}
+		if System2 {
+			queue job{.Title = "Updating " + SystemName + "'s packages", .Command = system.update_command(FROM_SYSTEM, ""), .Asks = system.asks(FROM_SYSTEM), .Kind = "update", .Source = FROM_SYSTEM.copy, .Package = ""}
+		}
+		if Flat {
+			queue job{.Title = "Updating Flatpak's apps", .Command = system.update_command(FROM_FLATPAK, ""), .Asks = false, .Kind = "update", .Source = FROM_FLATPAK.copy, .Package = ""}
+		}
+		list str Suite
+		for U in New {
+			if U.Source == FROM_SUITE {
+				Suite.add U.Package.copy
+			}
+		}
+		for P in Suite {
+			update_one FROM_SUITE, P
+		}
+	}
+
+	void check_now {
+		str Cmd = system.refresh_command
+		if Cmd.length > 0 {
+			queue job{.Title = "Checking " + SystemName + "'s lists", .Command = Cmd, .Asks = system.refresh_asks, .Kind = "refresh", .Source = "", .Package = ""}
+		} else {
+			Checked = false
+			check_updates
+		}
+	}
+
+	// an installed app started: its own way of starting, as its menu entry says
+	void open_app int I {
+		app A = Apps[I].copy
+		str Cmd = ""
+		if A.Source == FROM_FLATPAK {
+			Cmd = "flatpak run " + system.quoted(A.Package)
+		} else if A.Source == FROM_SUITE {
+			Cmd = system.quoted A.Package
+		} else {
+			str Desktop = "/usr/share/applications/" + (A.Id.ends_with(".desktop") ? A.Id : A.Id + ".desktop")
+			if files.exists Desktop {
+				for Line in files.read(Desktop).split "\n" {
+					if Line.starts_with("Exec=") && Cmd.length == 0 {
+						Cmd = Line[5 to]
+					}
+				}
+				list str Fields = {" %U", " %u", " %F", " %f", " %i", " %c", " %k"}
+				for Field in Fields {
+					Cmd = Cmd.replace Field, ""
+				}
+			}
+			if Cmd.length == 0 {
+				Cmd = system.quoted A.Package
+			}
+		}
+		if Tells {
+			println "opening:", Cmd
+		}
+		if !Dry {
+			shell.run "setsid sh -c " + system.quoted(Cmd) + " >/dev/null 2>&1 &"
+		}
+		say_note "Opened " + A.Name, false
+	}
+
+	// ---- clicks, keys
+
+	void moved {
+		int Z = zone_at((double)C.mouse_x, (double)C.mouse_y)
+		if Z != Over {
+			Over = Z
+			C.redraw
+		}
+	}
+
+	void clicked {
+		int Z = zone_at((double)C.mouse_x, (double)C.mouse_y)
+		if Z < 0 {
+			return
+		}
+		str What = Zones[Z].What.copy
+		int N = Zones[Z].N
+		if Asking {
+			if What == "pw_cancel" {
+				cancel_password
+			} else if What == "pw_go" {
+				give_password
+			}
+			C.redraw
+			return
+		}
+		if What == "discover" {
+			go_home
+		} else if What == "installed" || What == "updates" {
+			Page = "installed"
+			Scroll = 0.0
+			tell_page
+		} else if What == "from" {
+			list str Keys = {"all", FROM_SYSTEM.copy, FROM_FLATPAK.copy, FROM_SUITE.copy}
+			From = Keys[N].copy
+			Scroll = 0.0
+		} else if What == "group" {
+			list group Groups = catalog.groups
+			Group = N < 0 ? "suite" : Groups[N].Key.copy
+			Page = "discover"
+			Scroll = 0.0
+			tell_page
+		} else if What == "home" {
+			go_home
+		} else if What == "clear" {
+			Search = ""
+			Scroll = 0.0
+		} else if What == "app" {
+			show_app N
+		} else if What == "back" {
+			Page = Group.length > 0 || Search.length > 0 ? "discover" : (Back == "installed" ? "installed" : "discover")
+			Scroll = 0.0
+			tell_page
+		} else if What == "button" {
+			press N
+		} else if What == "remove" {
+			remove N
+		} else if What == "update" {
+			str Source = New[N].Source.copy
+			str Package = New[N].Package.copy
+			update_one Source, Package
+		} else if What == "update_all" {
+			update_all
+		} else if What == "check_now" {
+			check_now
+		} else if What == "homepage" && Shown >= 0 {
+			if !Dry {
+				shell.run "setsid xdg-open " + system.quoted(Apps[Shown].Homepage) + " >/dev/null 2>&1 &"
+			}
+		}
+		C.redraw
+	}
+
+	str Back = "discover"      // where an app's page goes back to
+
+	void show_app int I {
+		Back = Page.copy
+		Shown = I
+		Page = "app"
+		Scroll = 0.0
+		tell_page
+	}
+
+	void go_home {
+		Page = "discover"
+		Group = ""
+		Search = ""
+		Scroll = 0.0
+		tell_page
+	}
+
+	void tell_page {
+		if Tells {
+			str Is = Page == "app" && Shown >= 0 ? "app " + Apps[Shown].Name : Page + (Group.length > 0 ? " " + Group : "")
+			println "page", Is
+		}
+	}
+
+	// an app's button: its words say what it does
+	void press int I {
+		str Words = button_words I
+		if Words == "Install" {
+			install I
+		} else if Words == "Update" {
+			str Source = Apps[I].Source.copy
+			str Package = Apps[I].Package.copy
+			update_one Source, Package
+		} else if Words == "Open" {
+			open_app I
+		}
+	}
+
+	void give_password {
+		if Password.length == 0 {
+			return
+		}
+		Asking = false
+		PasswordSaid = ""
+		PasswordAt = gui.now_ms
+		if Jobs.length > 0 {
+			Now = Jobs[0].copy
+			Jobs.remove_at 0
+			run_now
+		}
+	}
+
+	void cancel_password {
+		Asking = false
+		Password = ""
+		PasswordSaid = ""
+		// (what was waiting for it isn't done)
+		list job Left
+		for J in Jobs {
+			if !J.Asks {
+				Left.add J.copy
+			}
+		}
+		Jobs = Left
+		say_note "Not done: no password", false
+		start_next
+	}
+
+	void typed {
+		str K = key
+		if Asking {
+			if K == "enter" {
+				give_password
+			} else if K == "escape" {
+				cancel_password
+			} else if K == "backspace" {
+				Password = without_last Password
+			}
+			C.redraw
+			return
+		}
+		if K == "escape" {
+			if Search.length > 0 {
+				Search = ""
+			} else if Page == "app" {
+				Page = Back == "installed" ? "installed" : "discover"
+			} else {
+				go_home
+			}
+		} else if K == "backspace" {
+			Search = without_last Search
+			Scroll = 0.0
+		} else if K == "enter" && Search.length > 0 {
+			list int Found = results
+			if Found.length > 0 {
+				show_app Found[0]
+			}
+		} else if K == "ctrl+r" || K == "f5" {
+			check_now
+		} else if K == "page_down" {
+			Scroll += (double)C.height * 0.8
+			fit_scroll
+		} else if K == "page_up" {
+			Scroll -= (double)C.height * 0.8
+			fit_scroll
+		}
+		C.redraw
+	}
+
+	// what's typed (the letters themselves, whatever the keyboard): the
+	// password, or, anywhere else, what's looked for
+	void wrote {
+		str T = typed_text
+		if Asking {
+			Password += T
+		} else {
+			Search += T
+			Page = "discover"
+			Scroll = 0.0
+		}
+		C.redraw
+	}
+
+	void wheeled {
+		Scroll -= C.wheel_steps * 60.0
+		fit_scroll
+		C.redraw
+	}
+
+	void fit_scroll {
+		if Scroll > ScrollMax {
+			Scroll = ScrollMax
+		}
+		if Scroll < 0.0 {
+			Scroll = 0.0
+		}
+	}
+
+	void tick {
+		// (a phone's keyboard, while something's typed in)
+		bool Now2 = Asking || Search.length > 0
+		if Now2 != Typing {
+			Typing = Now2
+			C.set_typing Now2
+		}
+		if Note.length > 0 && !NoteBad && gui.now_ms - NoteAt > 6000 {
+			Note = ""
+		}
+		if Running || Asking || Search.length > 0 || Loading {
+			C.redraw
+		}
+	}
+}
+
+str without_last const str &Text {
+	long End = Text.length - 1
+	while End > 0 && look.inside_a_letter(Text, End) {
+		End--
+	}
+	if End <= 0 {
+		return ""
+	}
+	return Text[0 to End - 1]
+}
+
+int main int Argc, str Argv[] {
+	store S
+	for I in 1 to Argc - 1 {
+		if Argv[I] == "--help" || Argv[I] == "-h" {
+			println "cabapp [WORDS | --installed]: apps, found and installed (the system's, Flatpak's, the Cabby suite's)."
+			return 0
+		} else if Argv[I] == "--version" {
+			println "CabApp 0.1.0"
+			return 0
+		} else if Argv[I] == "--installed" {
+			S.Page = "installed"
+		} else {
+			S.Search += (S.Search.length > 0 ? " " : "") + Argv[I]
+		}
+	}
+	S.run
+	return 0
+}

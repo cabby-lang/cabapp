@@ -1,0 +1,2 @@
+system abiword
+flatpak org.musescore.MuseScore

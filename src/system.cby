@@ -1,0 +1,347 @@
+// system.cby -- the computer's side of CabApp: which package manager it
+// has, what's installed, what's new, and the commands that install,
+// remove and update (run by a worker, jobs.cby). For its tests, each can
+// come from a file instead ($CABAPP_MANAGER, $CABAPP_APPSTREAM,
+// $CABAPP_FLATPAK, $CABAPP_INSTALLED, $CABAPP_UPDATES), and $CABAPP_DRY
+// says what would be run rather than running it.
+
+use shell
+use files
+use strings
+use local catalog
+
+const str SUITE_GIT = "https://github.com/cabby-lang/"
+
+// "apt", "pacman", "brew", or "" (none CabApp knows)
+str system.manager {
+	if shell.has "CABAPP_MANAGER" {
+		return shell.get "CABAPP_MANAGER"
+	}
+	if system.has_command "apt-get" {
+		return "apt"
+	}
+	if system.has_command "pacman" {
+		return "pacman"
+	}
+	if system.has_command "brew" {
+		return "brew"
+	}
+	return ""
+}
+
+bool system.has_command const str &Name {
+	list str Args = {"sh", "-c", "command -v " + Name + " >/dev/null 2>&1"}
+	return shell.program_status(Args) == 0
+}
+
+// what the system's own packages are called, as it calls itself: "Debian",
+// "Arch", "Homebrew"
+str system.name {
+	str M = system.manager
+	if M == "brew" {
+		return "Homebrew"
+	}
+	if files.exists "/etc/os-release" {
+		for Line in files.read("/etc/os-release").split "\n" {
+			if Line.starts_with "NAME=" {
+				str N = Line[5 to].replace "\"", ""
+				if N.starts_with "Arch" {
+					return "Arch"
+				}
+				if N.starts_with "Debian" {
+					return "Debian"
+				}
+				long Space = N.find " "
+				return Space > 0 ? N[0 to Space - 1] : N
+			}
+		}
+	}
+	return M == "pacman" ? "Arch" : (M == "apt" ? "Debian" : "System")
+}
+
+bool system.has_flatpak {
+	if shell.has "CABAPP_FLATPAK" {
+		return true
+	}
+	return system.has_command "flatpak"
+}
+
+// what a file in $Name holds, or a command's output
+str system.from const str &Name, const str &Command {
+	if shell.has Name {
+		str F = shell.get Name
+		return files.exists(F) ? files.read(F) : ""
+	}
+	return shell.run Command + " 2>/dev/null"
+}
+
+// ---- the catalogue: the system's (AppStream), Flatpak's, the suite
+
+list app system.system_apps {
+	if shell.has "CABAPP_APPSTREAM" {
+		return catalog.read_appstream system.from("CABAPP_APPSTREAM", "")
+	}
+	if !system.has_command "appstreamcli" {
+		return {}
+	}
+	str All = ""
+	for C in catalog.asked_categories {
+		All += shell.run("appstreamcli list-categories " + C + " --details --no-color 2>/dev/null") + "\n---\n"
+	}
+	// (an app is in several categories: once each)
+	list app Read = catalog.read_appstream All
+	list app Once
+	lookup str bool Seen
+	for A in Read {
+		if !Seen.contains A.Id {
+			Seen[A.Id] = true
+			Once.add A.copy
+		}
+	}
+	return Once
+}
+
+list app system.flatpak_apps {
+	if !system.has_flatpak {
+		return {}
+	}
+	return catalog.read_flatpak system.from("CABAPP_FLATPAK", "flatpak remote-ls --app --columns=application,name,description,version,origin")
+}
+
+// ---- what's installed: "system git", "flatpak org.gimp.GIMP", "suite cabweb"
+
+lookup str bool system.installed {
+	lookup str bool Have
+	if shell.has "CABAPP_INSTALLED" {
+		for Line in system.from("CABAPP_INSTALLED", "").split "\n" {
+			if Line.trim.length > 0 {
+				Have[Line.trim] = true
+			}
+		}
+		return Have
+	}
+	str M = system.manager
+	str Packages = ""
+	if M == "apt" {
+		Packages = shell.run "dpkg-query -W -f='${db:Status-Abbrev} ${Package}\\n' 2>/dev/null | sed -n 's/^ii *//p'"
+	} else if M == "pacman" {
+		Packages = shell.run "pacman -Qq 2>/dev/null"
+	} else if M == "brew" {
+		Packages = shell.run "brew list -1 2>/dev/null"
+	}
+	for P in Packages.split "\n" {
+		if P.trim.length > 0 {
+			Have["system " + P.trim] = true
+		}
+	}
+	if system.has_flatpak {
+		for P in shell.run("flatpak list --app --columns=application 2>/dev/null").split "\n" {
+			if P.trim.length > 0 {
+				Have["flatpak " + P.trim] = true
+			}
+		}
+	}
+	for A in catalog.suite {
+		if system.has_command A.Package {
+			Have["suite " + A.Package] = true
+		}
+	}
+	return Have
+}
+
+// ---- what's new: a line each, "source package from to" (from and to
+// may be "-": not known)
+
+object update {
+	str Source
+	str Package
+	str From
+	str To
+}
+
+list update system.updates {
+	list update Out
+	if shell.has "CABAPP_UPDATES" {
+		for Line in system.from("CABAPP_UPDATES", "").split "\n" {
+			list str F = Line.trim.split " "
+			if F.length >= 4 {
+				Out.add update{.Source = F[0].copy, .Package = F[1].copy, .From = F[2].copy, .To = F[3].copy}
+			}
+		}
+		return Out
+	}
+	str M = system.manager
+	if M == "apt" {
+		// "gimp/stable 2.10.36-1 amd64 [upgradable from: 2.10.34-1]"
+		for Line in shell.run("LC_ALL=C apt list --upgradable 2>/dev/null").split "\n" {
+			long Slash = Line.find "/"
+			long From = Line.find "upgradable from: "
+			if Slash <= 0 || From < 0 {
+				continue
+			}
+			list str F = Line.split " "
+			str To = F.length > 1 ? F[1].copy : "-"
+			str Was = Line[From + 17 to].replace("]", "").trim
+			Out.add update{.Source = FROM_SYSTEM.copy, .Package = Line[0 to Slash - 1], .From = Was, .To = To}
+		}
+	} else if M == "pacman" {
+		// "gimp 2.10.34-1 -> 2.10.36-1"
+		str Said = system.has_command("checkupdates") ? shell.run("checkupdates 2>/dev/null") : shell.run("pacman -Qu 2>/dev/null")
+		for Line in Said.split "\n" {
+			list str F = Line.trim.split " "
+			if F.length >= 4 && F[2] == "->" {
+				Out.add update{.Source = FROM_SYSTEM.copy, .Package = F[0].copy, .From = F[1].copy, .To = F[3].copy}
+			}
+		}
+	} else if M == "brew" {
+		// "gimp (2.10.34) < 2.10.36"
+		for Line in shell.run("brew outdated --verbose 2>/dev/null").split "\n" {
+			list str F = Line.trim.split " "
+			if F.length >= 4 {
+				Out.add update{.Source = FROM_SYSTEM.copy, .Package = F[0].copy, .From = F[1].replace("(", "").replace(")", ""), .To = F[3].copy}
+			}
+		}
+	}
+	if system.has_flatpak {
+		for Line in shell.run("flatpak remote-ls --updates --app --columns=application,version 2>/dev/null").split "\n" {
+			list str F = Line.split "\t"
+			if F.length >= 1 && F[0].contains "." {
+				Out.add update{.Source = FROM_FLATPAK.copy, .Package = F[0].copy, .From = "-", .To = F.length > 1 && F[1].length > 0 ? F[1].copy : "-"}
+			}
+		}
+	}
+	// the suite's: what GitHub has, against what was built
+	for A in catalog.suite {
+		str Kept = system.suite_kept A.Package
+		if Kept.length == 0 {
+			continue
+		}
+		str Now = shell.run("git ls-remote " + SUITE_GIT + A.Package + " HEAD 2>/dev/null").split("\t")[0].trim
+		if Now.length >= 7 && Now != Kept {
+			Out.add update{.Source = FROM_SUITE.copy, .Package = A.Package.copy, .From = Kept[0 to 6], .To = Now[0 to 6]}
+		}
+	}
+	return Out
+}
+
+// ---- the suite's: where it's built, and what was
+
+str system.suite_dir const str &Repo {
+	str Cache = shell.has("XDG_CACHE_HOME") ? shell.get("XDG_CACHE_HOME") : shell.get("HOME") + "/.cache"
+	return Cache + "/cabapp/src/" + Repo
+}
+
+str system.suite_kept_file const str &Repo {
+	str Data = shell.has("XDG_DATA_HOME") ? shell.get("XDG_DATA_HOME") : shell.get("HOME") + "/.local/share"
+	return Data + "/cabapp/built/" + Repo
+}
+
+// the commit the installed one was built from ("" if CabApp didn't build it)
+str system.suite_kept const str &Repo {
+	str F = system.suite_kept_file Repo
+	return files.exists(F) ? files.read(F).trim : ""
+}
+
+// ---- the commands: run by `sh -c`, the password (if it asks for one)
+// given to sudo on its input
+
+str system.quoted const str &S {
+	return "'" + S.replace("'", "'\\''") + "'"
+}
+
+const str SUDO = "LC_ALL=C sudo -S -k -p '' "
+
+// whether installing from this source asks for the password
+bool system.asks const str &Source {
+	if Source == FROM_FLATPAK {
+		return false
+	}
+	return Source == FROM_SUITE || system.manager != "brew"
+}
+
+str system.install_command const app &A {
+	str P = system.quoted A.Package
+	if A.Source == FROM_FLATPAK {
+		return "flatpak install --user -y --noninteractive " + system.quoted(A.Origin.length > 0 ? A.Origin : "flathub") + " " + P
+	}
+	if A.Source == FROM_SUITE {
+		return system.suite_build_command A.Package, false
+	}
+	str M = system.manager
+	if M == "apt" {
+		return SUDO + "DEBIAN_FRONTEND=noninteractive apt-get install -y " + P
+	} else if M == "pacman" {
+		return SUDO + "pacman -S --needed --noconfirm " + P
+	}
+	return "brew install " + P
+}
+
+str system.remove_command const app &A {
+	str P = system.quoted A.Package
+	if A.Source == FROM_FLATPAK {
+		return "flatpak uninstall -y --noninteractive " + P
+	}
+	if A.Source == FROM_SUITE {
+		str D = system.quoted system.suite_dir(A.Package)
+		str Clone = "{ [ -d " + D + "/.git ] || git clone -q --depth 1 " + SUITE_GIT + A.Package + " " + D + "; }"
+		return Clone + " && " + SUDO + "make -C " + D + " uninstall && rm -f " + system.quoted(system.suite_kept_file(A.Package))
+	}
+	str M = system.manager
+	if M == "apt" {
+		return SUDO + "DEBIAN_FRONTEND=noninteractive apt-get remove -y " + P
+	} else if M == "pacman" {
+		return SUDO + "pacman -R --noconfirm " + P
+	}
+	return "brew uninstall " + P
+}
+
+// one update (Package "" with FROM_SYSTEM: all the system's, its
+// security updates too)
+str system.update_command const str &Source, const str &Package {
+	if Source == FROM_FLATPAK {
+		return "flatpak update -y --noninteractive" + (Package.length > 0 ? " " + system.quoted(Package) : "")
+	}
+	if Source == FROM_SUITE {
+		return system.suite_build_command Package, true
+	}
+	str M = system.manager
+	if M == "apt" {
+		if Package.length == 0 {
+			return SUDO + "sh -c 'DEBIAN_FRONTEND=noninteractive apt-get upgrade -y'"
+		}
+		return SUDO + "DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y " + system.quoted(Package)
+	} else if M == "pacman" {
+		// (Arch updates everything together: one alone can break the rest)
+		return SUDO + "pacman -Syu --noconfirm"
+	}
+	return "brew upgrade" + (Package.length > 0 ? " " + system.quoted(Package) : "")
+}
+
+// "Check now": the system's lists brought up to date (apt's asks for the
+// password; the others' don't need to)
+str system.refresh_command {
+	str M = system.manager
+	if M == "apt" {
+		return SUDO + "apt-get update -q"
+	}
+	if M == "brew" {
+		return "brew update -q"
+	}
+	return ""
+}
+
+bool system.refresh_asks {
+	return system.manager == "apt"
+}
+
+// a suite app built from GitHub and installed as Cabby programs are (Cabby
+// itself needed), what it was built from kept
+str system.suite_build_command const str &Repo, bool Update {
+	str D = system.quoted system.suite_dir(Repo)
+	str K = system.quoted system.suite_kept_file(Repo)
+	str Get = "rm -rf " + D + " && mkdir -p \"$(dirname " + D + ")\" && git clone -q --depth 1 " + SUITE_GIT + Repo + " " + D
+	if Update {
+		Get = "{ git -C " + D + " pull -q --ff-only || { " + Get + "; }; }"
+	}
+	return "command -v cabby >/dev/null || { echo 'Cabby itself is needed to build it: install Cabby first'; exit 1; }; " + Get + " && make -C " + D + " && " + SUDO + "make -C " + D + " install && mkdir -p \"$(dirname " + K + ")\" && git -C " + D + " rev-parse HEAD > " + K
+}
