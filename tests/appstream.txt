@@ -1,0 +1,39 @@
+Identifier: org.gimp.GIMP.desktop [desktop-application]
+Internal ID: system/package/os/org.gimp.GIMP.desktop/*
+Name: GNU Image Manipulation Program
+Summary: Create images and edit photographs
+Package: gimp
+Homepage: https://www.gimp.org/
+Icon: gimp
+License: GPL-3.0+
+Developer: The GIMP team
+Description: 
+  GIMP is an acronym for GNU Image Manipulation Program.
+  
+  It can be used as a simple paint program or an expert photo retouching program.
+Categories: 
+  - Graphics
+  - 2DGraphics
+  - RasterGraphics
+---
+Identifier: org.musescore.MuseScore.desktop [desktop-application]
+Name: MuseScore
+Summary: Create, play back and print sheet music
+Package: musescore3
+Categories: 
+  - AudioVideo
+  - Audio
+  - Music
+---
+Identifier: abiword.desktop [desktop-application]
+Name: AbiWord
+Summary: Compose, edit, and view documents
+Package: abiword
+Categories: 
+  - Office
+  - WordProcessor
+---
+Identifier: libfoo-data [generic]
+Name: libfoo
+Summary: not an app
+Package: libfoo

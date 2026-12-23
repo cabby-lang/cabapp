@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CabApp
+GenericName=Software centre
+Comment=Apps found, installed and kept up to date
+Exec=cabapp %U
+Icon=cabapp
+Terminal=false
+Categories=System;PackageManager;
+Keywords=software;apps;install;update;flatpak;
+StartupWMClass=cabapp

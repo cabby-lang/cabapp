@@ -1,0 +1,263 @@
+// catalog.cby -- what CabApp shows: the apps there are, where each comes
+// from, and the groups they're shown in. The system's come from AppStream
+// (appstreamcli: the same lists GNOME Software and KDE's Discover show,
+// Debian's and Arch's alike), Flatpak's from its remotes (flatpak
+// remote-ls), and the Cabby suite's from the list here: they're built
+// from their source on GitHub.
+
+use strings
+
+const str FROM_SYSTEM = "system"
+const str FROM_FLATPAK = "flatpak"
+const str FROM_SUITE = "suite"
+
+object app {
+	str Id                   // AppStream's ("org.gimp.GIMP"), Flatpak's, or the suite's name
+	str Name
+	str Summary              // a line: what it does
+	str Description
+	list str Categories      // AppStream's (freedesktop.org's): "Office", "Game", "Audio"
+	str Package              // the package (apt, pacman, Homebrew), the Flatpak id, or the repo
+	str Icon                 // its icon's name in a theme, if it has one
+	str Homepage
+	str Developer
+	str License
+	str Version
+	str Source               // FROM_SYSTEM, FROM_FLATPAK or FROM_SUITE
+	str Origin               // Flatpak's remote ("flathub")
+	bool Installed
+
+	// the first letter of its name, for its card where it has no icon
+	str letter const {
+		if Name.length == 0 {
+			return "?"
+		}
+		return Name[0 to 0].upper
+	}
+
+	// its id with no ".desktop" on the end: how one app is matched across
+	// where it comes from (Debian's "org.gimp.GIMP.desktop", Flathub's
+	// "org.gimp.GIMP")
+	str plain_id const {
+		str Id2 = Id.lower
+		if Id2.ends_with ".desktop" {
+			return Id2[0 to Id2.length - 9]
+		}
+		return Id2.copy
+	}
+}
+
+// ---- the groups on the home page: a title, and AppStream's categories
+// that are in it
+
+object group {
+	str Key
+	str Title
+	list str Categories
+}
+
+list group catalog.groups {
+	list group G
+	G.add group{.Key = "music", .Title = "Music and sound", .Categories = {"Audio", "Music", "Midi", "Mixer", "Sequencer"}}
+	G.add group{.Key = "video", .Title = "Video", .Categories = {"Video", "TV", "Player", "AudioVideoEditing"}}
+	G.add group{.Key = "graphics", .Title = "Graphics and photos", .Categories = {"Graphics", "Photography", "2DGraphics", "3DGraphics", "RasterGraphics", "VectorGraphics"}}
+	G.add group{.Key = "office", .Title = "Office", .Categories = {"Office", "WordProcessor", "Spreadsheet", "Presentation", "Calendar", "Email"}}
+	G.add group{.Key = "games", .Title = "Games", .Categories = {"Game"}}
+	G.add group{.Key = "internet", .Title = "Internet", .Categories = {"Network", "WebBrowser", "Chat", "InstantMessaging", "FileTransfer"}}
+	G.add group{.Key = "learning", .Title = "Learning and science", .Categories = {"Education", "Science", "Math", "Languages"}}
+	G.add group{.Key = "development", .Title = "Development", .Categories = {"Development", "IDE", "TextEditor"}}
+	G.add group{.Key = "utilities", .Title = "Utilities", .Categories = {"Utility", "System", "Settings", "Accessibility", "FileManager", "TerminalEmulator"}}
+	return G
+}
+
+// AppStream's main categories, each asked for in turn
+list str catalog.asked_categories {
+	list str C = {"AudioVideo", "Audio", "Video", "Development", "Education", "Game", "Graphics", "Network", "Office", "Science", "Settings", "System", "Utility"}
+	return C
+}
+
+// whether an app is in a group
+bool catalog.in_group const app &A, const group &G {
+	for C in A.Categories {
+		if G.Categories.contains C {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- appstreamcli's words: a record for each app, "---" between
+//
+//     Identifier: texmaker.desktop [desktop-application]
+//     Name: Texmaker
+//     Summary: Latex editor
+//     Package: texmaker
+//     Description:
+//       Texmaker is a clean, powerful ...
+//     Categories:
+//       - Office
+
+list app catalog.read_appstream const str &Text {
+	list app Out
+	app A
+	str Key = ""
+	bool Desktop = false
+	for Line in Text.split "\n" {
+		if Line == "---" {
+			if Desktop && A.Id.length > 0 && A.Name.length > 0 {
+				Out.add A
+			}
+			A = app{}
+			Key = ""
+			Desktop = false
+			continue
+		}
+		if Line.starts_with "  " {
+			str Inside = Line.trim
+			if Key == "Categories" && Inside.starts_with "- " {
+				A.Categories.add Inside[2 to].trim
+			} else if Key == "Description" {
+				A.Description += Inside.length == 0 ? "\n" : (A.Description.length == 0 || A.Description.ends_with("\n") ? Inside : " " + Inside)
+			}
+			continue
+		}
+		long Colon = Line.find ": "
+		if Colon < 0 {
+			if Line.ends_with ":" {
+				Key = Line[0 to Line.length - 2]
+			}
+			continue
+		}
+		Key = Line[0 to Colon - 1]
+		str Value = Line[Colon + 2 to].trim
+		if Key == "Identifier" {
+			long Space = Value.find " "
+			A.Id = Space > 0 ? Value[0 to Space - 1] : Value.copy
+			Desktop = Value.contains "[desktop-application]"
+		} else if Key == "Name" {
+			A.Name = Value.copy
+		} else if Key == "Summary" {
+			A.Summary = Value.copy
+		} else if Key == "Package" {
+			A.Package = Value.copy
+		} else if Key == "Icon" {
+			A.Icon = Value.copy
+		} else if Key == "Homepage" {
+			A.Homepage = Value.copy
+		} else if Key == "Developer" {
+			A.Developer = Value.copy
+		} else if Key == "License" {
+			A.License = Value.copy
+		} else if Key == "Version" {
+			A.Version = Value.copy
+		}
+	}
+	if Desktop && A.Id.length > 0 && A.Name.length > 0 {
+		Out.add A
+	}
+	for i in Out.length {
+		Out[i].Source = FROM_SYSTEM.copy
+		Out[i].Description = Out[i].Description.trim
+	}
+	return Out
+}
+
+// ---- flatpak remote-ls --app --columns=application,name,description,version,origin:
+// a line each, tab between
+
+list app catalog.read_flatpak const str &Text {
+	list app Out
+	for Line in Text.split "\n" {
+		list str F = Line.split "\t"
+		if F.length < 2 || F[0].length == 0 || !F[0].contains(".") {
+			continue
+		}
+		app A
+		A.Id = F[0].copy
+		A.Package = F[0].copy
+		A.Name = F[1].copy
+		A.Summary = F.length > 2 ? F[2].copy : ""
+		A.Version = F.length > 3 ? F[3].copy : ""
+		A.Origin = F.length > 4 ? F[4].copy : "flathub"
+		A.Source = FROM_FLATPAK.copy
+		Out.add A
+	}
+	return Out
+}
+
+// ---- the Cabby suite: made for Cabpatch, in one look; built from source
+
+list app catalog.suite {
+	list app S
+	S.add catalog.suite_app("cabweb", "Cabweb", "A web browser, with your bookmarks and passwords synced to your own server", {"Network", "WebBrowser"})
+	S.add catalog.suite_app("cabmail", "CabMail", "Your email, synced as Cabweb syncs", {"Network", "Email", "Office"})
+	S.add catalog.suite_app("cabread", "CabRead", "PDFs read, quickly", {"Office", "Viewer"})
+	S.add catalog.suite_app("cablife", "CabLife", "Your calendar: a month, a week, or what's coming", {"Office", "Calendar"})
+	S.add catalog.suite_app("cabrider", "CabRider", "A file browser, in cards", {"Utility", "FileManager"})
+	S.add catalog.suite_app("cabemu", "Cabemu", "A terminal, each command a card", {"Utility", "TerminalEmulator"})
+	S.add catalog.suite_app("cabview", "Cabview", "A photo viewer", {"Graphics", "Photography"})
+	S.add catalog.suite_app("cabsettings", "Cabsettings", "Cabpatch's settings, and the computer's", {"Settings"})
+	S.add catalog.suite_app("cabbar", "cabbar", "A bar: workspaces, the time and the calendar, and what's on", {"Utility", "System"})
+	S.add catalog.suite_app("cabgreet", "Cabgreet", "A login screen, for greetd", {"System"})
+	S.add catalog.suite_app("cabpatch", "Cabpatch", "A tiling window manager for Wayland, light and quick", {"System"})
+	S.add catalog.suite_app("cabmux", "cabmux", "Tiling in a terminal, for SSH", {"Utility", "TerminalEmulator"})
+	S.add catalog.suite_app("kiln", "Kiln", "A light 3D modeller, scripted in Cabby", {"Graphics", "3DGraphics"})
+	return S
+}
+
+app catalog.suite_app const str &Repo, const str &Name, const str &Summary, list str Categories {
+	app A
+	A.Id = Repo.copy
+	A.Package = Repo.copy
+	A.Name = Name.copy
+	A.Summary = Summary.copy
+	A.Description = Name + " is part of the Cabby suite, written in Cabby for Cabpatch, in one look. It's built from its source (github.com/cabby-lang/" + Repo + ") and installed as Cabby programs are."
+	A.Categories = Categories
+	A.Homepage = "https://github.com/cabby-lang/" + Repo
+	A.Developer = "Thomas Paul Whalan"
+	A.License = "MIT"
+	A.Source = FROM_SUITE.copy
+	return A
+}
+
+// ---- well known: shown first, where they're there (no store keeps count
+// of what's installed most, so it's a list of its own)
+
+list str catalog.well_known {
+	list str W = {"firefox", "org.mozilla.firefox", "libreoffice-writer", "org.libreoffice.libreoffice", "org.gimp.gimp", "gimp", "org.inkscape.inkscape", "inkscape", "vlc", "org.videolan.vlc", "org.audacityteam.audacity", "audacity", "org.musescore.musescore", "mscore", "org.blender.blender", "blender", "org.kde.krita", "krita", "thunderbird", "org.mozilla.thunderbird", "com.obsproject.studio", "obs", "org.kde.kdenlive", "kdenlive", "org.darktable.darktable", "darktable"}
+	return W
+}
+
+// ---- searching: a name, or what it does
+
+int catalog.score const app &A, const str &Words {
+	str W = Words.lower.trim
+	if W.length == 0 {
+		return 1
+	}
+	str N = A.Name.lower
+	if N == W {
+		return 100
+	}
+	if N.starts_with W {
+		return 80
+	}
+	if N.contains W {
+		return 60
+	}
+	if A.Summary.lower.contains W {
+		return 30
+	}
+	if A.Package.lower.contains W {
+		return 20
+	}
+	for C in A.Categories {
+		if C.lower == W {
+			return 15
+		}
+	}
+	if A.Description.lower.contains W {
+		return 10
+	}
+	return 0
+}
