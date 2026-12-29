@@ -72,7 +72,7 @@ str system.from const str &Name, const str &Command {
 		str F = shell.get Name
 		return files.exists(F) ? files.read(F) : ""
 	}
-	return shell.run Command + " 2>/dev/null"
+	return shell.run Command + " 2>/dev/null || true"
 }
 
 // ---- screenshots: where an app's are (its first, the default), from
@@ -91,7 +91,7 @@ list str system.screenshots const app &A {
 	}
 	if system.has_command "appstreamcli" {
 		for Id in Ids {
-			for Line in shell.run("appstreamcli get " + system.quoted(Id) + " --details --no-color 2>/dev/null").split "\n" {
+			for Line in shell.run("appstreamcli get " + system.quoted(Id) + " --details --no-color 2>/dev/null || true").split "\n" {
 				str T = Line.trim
 				if T.starts_with("https://") || T.starts_with("http://") {
 					if (T.ends_with(".png") || T.ends_with(".jpg") || T.ends_with(".jpeg") || T.ends_with(".webp")) && !Out.contains(T) {
@@ -108,13 +108,13 @@ list str system.screenshots const app &A {
 		// (Flatpak's own lists: each remote's appstream.xml, the first
 		// source-sized images in the app's component)
 		str Home = shell.get "HOME"
-		str Find = "ls " + system.quoted(Home) + "/.local/share/flatpak/appstream/*/*/active/appstream.xml* /var/lib/flatpak/appstream/*/*/active/appstream.xml* 2>/dev/null"
+		str Find = "ls " + system.quoted(Home) + "/.local/share/flatpak/appstream/*/*/active/appstream.xml* /var/lib/flatpak/appstream/*/*/active/appstream.xml* 2>/dev/null || true"
 		for F in shell.run(Find).split "\n" {
 			if F.trim.length == 0 {
 				continue
 			}
 			str Awk = "zcat -f " + system.quoted(F.trim) + " | awk -v a=" + system.quoted("<id>" + A.Id + "</id>") + " -v b=" + system.quoted("<id>" + A.Id + ".desktop</id>") + " '/<component/ {on=0} index($0, a) || index($0, b) {on=1} on && /<image/ && /type=\"source\"/ { if (match($0, />[^<]+</)) { print substr($0, RSTART + 1, RLENGTH - 2); n++; if (n >= 3) exit } }'"
-			for Line in shell.run(Awk + " 2>/dev/null").split "\n" {
+			for Line in shell.run(Awk + " 2>/dev/null || true").split "\n" {
 				if Line.trim.starts_with("http") && !Out.contains(Line.trim) {
 					Out.add Line.trim
 				}
@@ -138,7 +138,7 @@ list app system.system_apps {
 	}
 	str All = ""
 	for C in catalog.asked_categories {
-		All += shell.run("appstreamcli list-categories " + C + " --details --no-color 2>/dev/null") + "\n---\n"
+		All += shell.run("appstreamcli list-categories " + C + " --details --no-color 2>/dev/null || true") + "\n---\n"
 	}
 	// (an app is in several categories: once each)
 	list app Read = catalog.read_appstream All
@@ -177,9 +177,9 @@ lookup str bool system.installed {
 	if M == "apt" {
 		Packages = shell.run "dpkg-query -W -f='${db:Status-Abbrev} ${Package}\\n' 2>/dev/null | sed -n 's/^ii *//p'"
 	} else if M == "pacman" {
-		Packages = shell.run "pacman -Qq 2>/dev/null"
+		Packages = shell.run "pacman -Qq 2>/dev/null || true"
 	} else if M == "brew" {
-		Packages = shell.run "brew list -1 2>/dev/null"
+		Packages = shell.run "brew list -1 2>/dev/null || true"
 	}
 	for P in Packages.split "\n" {
 		if P.trim.length > 0 {
@@ -187,7 +187,7 @@ lookup str bool system.installed {
 		}
 	}
 	if system.has_flatpak {
-		for P in shell.run("flatpak list --app --columns=application 2>/dev/null").split "\n" {
+		for P in shell.run("flatpak list --app --columns=application 2>/dev/null || true").split "\n" {
 			if P.trim.length > 0 {
 				Have["flatpak " + P.trim] = true
 			}
@@ -225,7 +225,7 @@ list update system.updates {
 	str M = system.manager
 	if M == "apt" {
 		// "gimp/stable 2.10.36-1 amd64 [upgradable from: 2.10.34-1]"
-		for Line in shell.run("LC_ALL=C apt list --upgradable 2>/dev/null").split "\n" {
+		for Line in shell.run("LC_ALL=C apt list --upgradable 2>/dev/null || true").split "\n" {
 			long Slash = Line.find "/"
 			long From = Line.find "upgradable from: "
 			if Slash <= 0 || From < 0 {
@@ -238,7 +238,7 @@ list update system.updates {
 		}
 	} else if M == "pacman" {
 		// "gimp 2.10.34-1 -> 2.10.36-1"
-		str Said = system.has_command("checkupdates") ? shell.run("checkupdates 2>/dev/null") : shell.run("pacman -Qu 2>/dev/null")
+		str Said = system.has_command("checkupdates") ? shell.run("checkupdates 2>/dev/null || true") : shell.run("pacman -Qu 2>/dev/null || true")
 		for Line in Said.split "\n" {
 			list str F = Line.trim.split " "
 			if F.length >= 4 && F[2] == "->" {
@@ -247,7 +247,7 @@ list update system.updates {
 		}
 	} else if M == "brew" {
 		// "gimp (2.10.34) < 2.10.36"
-		for Line in shell.run("brew outdated --verbose 2>/dev/null").split "\n" {
+		for Line in shell.run("brew outdated --verbose 2>/dev/null || true").split "\n" {
 			list str F = Line.trim.split " "
 			if F.length >= 4 {
 				Out.add update{.Source = FROM_SYSTEM.copy, .Package = F[0].copy, .From = F[1].replace("(", "").replace(")", ""), .To = F[3].copy}
@@ -255,7 +255,7 @@ list update system.updates {
 		}
 	}
 	if system.has_flatpak {
-		for Line in shell.run("flatpak remote-ls --updates --app --columns=application,version 2>/dev/null").split "\n" {
+		for Line in shell.run("flatpak remote-ls --updates --app --columns=application,version 2>/dev/null || true").split "\n" {
 			list str F = Line.split "\t"
 			if F.length >= 1 && F[0].contains "." {
 				Out.add update{.Source = FROM_FLATPAK.copy, .Package = F[0].copy, .From = "-", .To = F.length > 1 && F[1].length > 0 ? F[1].copy : "-"}
@@ -268,7 +268,7 @@ list update system.updates {
 		if Kept.length == 0 {
 			continue
 		}
-		str Now = shell.run("git ls-remote " + SUITE_GIT + A.Package + " HEAD 2>/dev/null").split("\t")[0].trim
+		str Now = shell.run("git ls-remote " + SUITE_GIT + A.Package + " HEAD 2>/dev/null || true").split("\t")[0].trim
 		if Now.length >= 7 && Now != Kept {
 			Out.add update{.Source = FROM_SUITE.copy, .Package = A.Package.copy, .From = Kept[0 to 6], .To = Now[0 to 6]}
 		}
@@ -400,7 +400,7 @@ str system.flatpak_problem long Listed {
 	if !system.has_command "flatpak" {
 		return "no flatpak"
 	}
-	if shell.run("flatpak remotes --columns=name 2>/dev/null").trim.length == 0 {
+	if shell.run("flatpak remotes --columns=name 2>/dev/null || true").trim.length == 0 {
 		return "no remote"
 	}
 	return "no data"
