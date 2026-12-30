@@ -39,4 +39,7 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/cabapp $(DESTDIR)$(PREFIX)/share/applications/cabapp.desktop \
 		$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/cabapp.svg
 
-.PHONY: all check test install uninstall
+.PHONY: all check test install uninstall clean
+
+clean:
+	rm -f cabapp
