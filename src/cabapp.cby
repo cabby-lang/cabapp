@@ -419,6 +419,10 @@ object store : gui.window {
 
 	void draw_search double X, double Y, double W {
 		look.card_edged C, X, Y, W, (double)TOP, Search.length > 0 ? ACCENT.copy : BORDER.copy
+		if !Asking {
+			// (on a phone, only a touch on it brings the keyboard back)
+			C.set_typing_at X, Y, W, (double)TOP
+		}
 		look.icon C, "search", X + 16.0, Y + 14.0, 22.0, SUBTEXT
 		if Search.length == 0 {
 			C.set_color FAINT
@@ -1003,6 +1007,7 @@ object store : gui.window {
 		C.set_font "Sans 13"
 		C.set_color FIELD
 		C.fill_round_rectangle X + 24.0, Y + 76.0, Dw - 48.0, 36.0, look.control_radius
+		C.set_typing_at X + 24.0, Y + 76.0, Dw - 48.0, 36.0
 		C.set_color TEXT
 		str Dots = "•".repeat((int)Password.length)
 		C.write X + 36.0, Y + 85.0, Dots
