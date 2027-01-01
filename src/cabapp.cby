@@ -91,6 +91,17 @@ object store : gui.window {
 	bool CachesRead
 	bool Typing
 
+	// a card's edge: lit on every card while the window has the keys (as
+	// Cabpatch's border would be, round the whole window), plain without
+	str card_edge const {
+		return has_focus ? ACCENT.copy : BORDER.copy
+	}
+
+	// (the keys come or go: its cards drawn again, lit or not)
+	void keys_moved {
+		C.redraw
+	}
+
 	void build {
 		set_title "CabApp"
 		set_size 1180, 780
@@ -116,6 +127,7 @@ object store : gui.window {
 		Getter.on_done got_shots
 		Loader.start
 		every time.milliseconds(250), tick
+		on_focus keys_moved
 	}
 
 	// ---- what's read
@@ -311,6 +323,7 @@ object store : gui.window {
 	}
 
 	void draw {
+		str CardEdge = card_edge
 		Zones.clear
 		// (the desktop between the cards, as the suite's are: a canvas starts white)
 		C.fill_with look.window_fill
@@ -323,7 +336,7 @@ object store : gui.window {
 		double Mw = W - X
 		draw_search X, 0.0, Mw
 		double Y = (double)TOP + G
-		look.card_at C, X, Y, Mw, H - Y
+		look.card_edged C, X, Y, Mw, H - Y, CardEdge
 		C.clip X + 1.0, Y + 1.0, Mw - 2.0, H - Y - 2.0
 		double Top = Y + 20.0 - Scroll
 		double End = Top
@@ -350,7 +363,8 @@ object store : gui.window {
 	}
 
 	void draw_side double X, double Y, double W, double H {
-		look.card_at C, X, Y, W, H
+		str CardEdge = card_edge
+		look.card_edged C, X, Y, W, H, CardEdge
 		C.set_font "Sans Bold 16"
 		C.set_color TEXT
 		C.write X + 22.0, Y + 18.0, "CabApp"
@@ -755,6 +769,7 @@ object store : gui.window {
 	// ---- an app's page: what it is, and where it can come from
 
 	double draw_app double X, double Y, double W {
+		str CardEdge = card_edge
 		app A = Apps[Shown].copy
 		str Ink632 = over("back", 0) ? TEXT.copy : SUBTEXT.copy
 		look.icon C, "left", X - 4.0, Y, 22.0, Ink632
@@ -786,7 +801,7 @@ object store : gui.window {
 		Ty += 104.0
 		// where it can come from: each the same program, newer or not
 		list int From2 = offers Shown
-		look.card_at C, X, Ty, W, 58.0 + 52.0 * (double)From2.length
+		look.card_edged C, X, Ty, W, 58.0 + 52.0 * (double)From2.length, CardEdge
 		C.set_font "Sans Bold 14"
 		C.set_color TEXT
 		C.write X + 18.0, Ty + 14.0, From2.length > 1 ? "Install it from" : "From"
@@ -883,6 +898,7 @@ object store : gui.window {
 	// ---- installed, and what's new
 
 	double draw_installed double X, double Y, double W {
+		str CardEdge = card_edge
 		double Ty = Y
 		// what's new
 		str Count = New.length == 1 ? "1 update" : New.length.text + " updates"
@@ -910,7 +926,7 @@ object store : gui.window {
 				Others++
 				continue
 			}
-			look.card_at C, X, Ty, W, 56.0
+			look.card_edged C, X, Ty, W, 56.0, CardEdge
 			if I >= 0 {
 				draw_icon Apps[I].copy, X + 12.0, Ty + 10.0, 36.0
 			}
@@ -928,7 +944,7 @@ object store : gui.window {
 			Ty += 64.0
 		}
 		if Others > 0 {
-			look.card_at C, X, Ty, W, 56.0
+			look.card_edged C, X, Ty, W, 56.0, CardEdge
 			C.set_color TEXT
 			C.write X + 18.0, Ty + 10.0, "The system's own packages"
 			C.set_font "Sans 12"
